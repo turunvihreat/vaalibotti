@@ -101,11 +101,11 @@ class EV27Bot(discord.Client):
         self.store.bind_guild(cfg.guild_id)
         self.tree = app_commands.CommandTree(self)
         self.session = None
-        self.service = Service(self.store, None, self.is_candidate, self.is_member, cfg.registration_enabled)
+        self.service = Service(self.store, None, self.is_candidate, self.is_member, cfg.registration_enabled, cfg.poll_seconds)
         self.install_commands()
 
     async def setup_hook(self):
-        self.session = aiohttp.ClientSession()
+        self.session = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
         if self.cfg.calendar_enabled:
             self.service.calendar = Calendar(self.session, self.cfg.calendar_url, self.cfg.calendar_key,
                                              self.cfg.district, self.cfg.campaign)
@@ -392,8 +392,10 @@ class EV27Bot(discord.Client):
         async def identity(interaction: discord.Interaction, ehdokas: discord.Member, kalenteritunniste: str):
             await interaction.response.defer(ephemeral=True, thinking=True)
             await self.require_admin(interaction)
-            if not kalenteritunniste.strip() or len(kalenteritunniste) > 100:
-                raise UserError('Tunnisteen pituuden pitää olla 1–100 merkkiä.')
+            kalenteritunniste = kalenteritunniste.strip()
+            if (not kalenteritunniste.isascii() or not kalenteritunniste.isdigit()
+                    or len(kalenteritunniste) > 100):
+                raise UserError('Kalenteritunnisteen pitää olla numeerinen ehdokkaan solmutunniste (enintään 100 merkkiä).')
             async with self.service.lock:
                 if not await self.is_candidate(ehdokas.id):
                     raise UserError('Käyttäjällä ei ole ehdokasroolia.')
@@ -413,13 +415,44 @@ class EV27Bot(discord.Client):
         async def cancel(interaction: discord.Interaction, tapahtuma: str, ehdokas: discord.Member):
             await self.participate(interaction, ehdokas.id, tapahtuma, False)
 
+        @group.command(name='muistuta', description='Ylläpito: lähetä tapahtumasta ylimääräinen muistutus')
+        @app_commands.default_permissions(manage_guild=True)
+        async def remind(interaction: discord.Interaction, tapahtuma: str):
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            async with self.service.lock:
+                await self.require_admin(interaction)
+                if not self.cfg.calendar_enabled or self.service.calendar is None:
+                    raise UserError('Kalenterihaku ei ole käytössä.')
+                event = await self.service.calendar.current_event(tapahtuma)
+                if (not event['public'] or event['status'] != 'scheduled'
+                        or instant(event['start']) <= datetime.now(timezone.utc)):
+                    raise UserError('Muistutuksen voi lähettää vain tulevasta, näkyvästä tapahtumasta.')
+                channel = self.guild.get_channel(self.cfg.channel_id)
+                if not isinstance(channel, discord.TextChannel):
+                    raise UserError('Tapahtumakanava puuttuu.')
+                self.store.audit(interaction.user.id, 'manual_reminder_attempted', event=tapahtuma)
+                try:
+                    message = await channel.send('Muistutus:', embed=self.embed(event))
+                except Exception as error:
+                    self.store.audit(interaction.user.id, 'manual_reminder_uncertain', event=tapahtuma)
+                    raise UserError('Muistutuksen toimitusta ei voitu vahvistaa. Tarkista kanava ennen uutta yritystä.') from error
+                self.store.audit(interaction.user.id, 'manual_reminder_sent', event=tapahtuma, message=message.id)
+            await reply(interaction, 'Muistutus lähetetty: '
+                        f'https://discord.com/channels/{self.cfg.guild_id}/{self.cfg.channel_id}/{message.id}')
+
         @group.command(name='tila', description='Ylläpito: näytä toiminnan tila')
         @app_commands.default_permissions(manage_guild=True)
         async def status(interaction: discord.Interaction):
             await self.require_admin(interaction)
+            pending = self.store.pending()
+            details = '\n'.join(
+                f"{op['id']}: {op.get('last_error') or ('legacy_api' if not op.get('payload') else 'pending')}"
+                for op in pending)
             await reply(interaction, f'EV27: {self.cfg.campaign} / {self.cfg.district}\n'
                         f'Kalenterihaku: {self.cfg.calendar_enabled}\nIlmoittautuminen: {self.cfg.registration_enabled}\n'
-                        f'Keskeneräiset kalenteripyynnöt: {len(self.store.pending())}')
+                        f'Keskeneräiset kalenteripyynnöt: {len(pending)}')
+            for offset in range(0, len(details), 1800):
+                await reply(interaction, details[offset:offset + 1800])
 
         @group.command(name='ohje', description='Näytä EV27-botin ohje')
         async def help_command(interaction: discord.Interaction):
@@ -428,6 +461,7 @@ class EV27Bot(discord.Client):
                         'Nimitykset: `/ek27 nimitykset`\nPeru nimitys tai luovu tehtävästä: `/ek27 poista`\n'
                         'Ylläpito: `/ek27 kampanjapäällikkö henkilö:@käyttäjä ehdokas:@ehdokas` '
                         'lähettää kampanjapäällikölle kutsun hyväksyttäväksi.\n'
+                        'Ylläpidon ylimääräinen tapahtumamuistutus: `/ek27 muistuta tapahtuma:<tunniste>`\n'
                         'Ilmoittaudu tapahtumaviestin painikkeilla tai `/ek27 osallistu`.\n'
                         'Peru osallistuminen painikkeella tai `/ek27 peru`.\n'
                         'Käytä palvelimella tunnistettavaa nimeä: Etunimi Sukunimi.\n'

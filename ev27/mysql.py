@@ -33,6 +33,9 @@ _TABLES = (
             (CASE WHEN state='pending' THEN 1 ELSE NULL END) STORED,
         UNIQUE KEY one_pending_operation(event_id,candidate,pending_slot),
         INDEX operations_candidate(candidate,state), INDEX operations_state(state))''',
+    '''CREATE TABLE IF NOT EXISTS operation_requests (
+        id VARCHAR(36) PRIMARY KEY, payload LONGTEXT NOT NULL, api_base TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0, next_poll DOUBLE, last_error VARCHAR(100))''',
     '''CREATE TABLE IF NOT EXISTS audit (
         id BIGINT PRIMARY KEY AUTO_INCREMENT,
         at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,

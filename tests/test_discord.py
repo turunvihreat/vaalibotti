@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from dataclasses import replace
 import json
 import unittest
 from types import SimpleNamespace
@@ -430,3 +431,49 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
     async def test_database_cannot_be_reused_for_another_guild(self):
         with self.assertRaises(ValueError):
             self.bot.store.bind_guild(999)
+
+    async def test_admin_extra_reminder_preserves_card_and_scheduled_claims(self):
+        await self.bot.sync_events()
+        self.bot.cfg = replace(self.bot.cfg, registration_enabled=False)
+        self.bot.store.claim_reminder('event-1', '7d')
+        before = self.bot.store.event('event-1')
+        self.bot.service.calendar.current_event = AsyncMock(return_value=event())
+        self.members[4].guild_permissions.manage_guild = True
+        interaction = self.interaction(4)
+        await self.command('muistuta')(interaction, 'event-1')
+        self.assertEqual(self.channel.send.await_count, 2)
+        self.assertNotIn('view', self.channel.send.call_args.kwargs)
+        self.assertEqual(self.bot.store.event('event-1'), before)
+        self.assertFalse(self.bot.store.claim_reminder('event-1', '7d'))
+        self.assertIn('/10/40/999', interaction.followup.send.call_args.args[0])
+        self.assertEqual(self.bot.store.pending(), [])
+
+    async def test_extra_reminder_permissions_validation_and_uncertain_send(self):
+        self.bot.service.calendar.current_event = AsyncMock(return_value=event())
+        with self.assertRaises(UserError):
+            await self.command('muistuta')(self.interaction(3), 'event-1')
+        with self.assertRaises(UserError):
+            await self.command('muistuta')(self.interaction(1, guild_id=11), 'event-1')
+        self.members[4].guild_permissions.manage_guild = True
+        for changes in (dict(status='cancelled'), dict(public=False), dict(start='2020-01-01T10:00:00Z')):
+            self.bot.service.calendar.current_event.return_value = event(**changes)
+            with self.assertRaises(UserError):
+                await self.command('muistuta')(self.interaction(4), 'event-1')
+        self.channel.send.assert_not_awaited()
+        self.bot.service.calendar.current_event.return_value = event()
+        self.channel.send.side_effect = TimeoutError()
+        with self.assertRaisesRegex(UserError, 'Tarkista kanava'):
+            await self.command('muistuta')(self.interaction(4), 'event-1')
+        self.channel.send.assert_awaited_once()
+        self.assertEqual(self.bot.store.rows("SELECT action FROM audit")[-1]['action'], 'manual_reminder_uncertain')
+
+    async def test_extra_reminder_unavailable_or_discovery_disabled(self):
+        from ev27.calendar import CalendarError
+        self.members[4].guild_permissions.manage_guild = True
+        self.bot.service.calendar.current_event = AsyncMock(side_effect=CalendarError('Unavailable', 404))
+        with self.assertRaises(CalendarError):
+            await self.command('muistuta')(self.interaction(4), 'missing-event')
+        self.bot.cfg = replace(self.bot.cfg, calendar_enabled=False)
+        with self.assertRaisesRegex(UserError, 'Kalenterihaku'):
+            await self.command('muistuta')(self.interaction(4), 'event-1')
+        self.channel.send.assert_not_awaited()

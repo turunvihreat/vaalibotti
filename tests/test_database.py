@@ -4,6 +4,7 @@ EV27_TEST_MYSQL_URL must use a test account allowed to CREATE/DROP DATABASE.
 Each test creates a randomly named database and drops only that database.
 """
 import os
+import json
 import tempfile
 import unittest
 import uuid
@@ -42,6 +43,32 @@ class StoreContract:
         self.assertIsNone(s.invitation(replacement))
         s.appoint(c, m)
         self.assertEqual(s.state(c, m), 'pending')
+
+    def test_operation_request_survives_restart_and_backoff(self):
+        payload = dict(event_id='event', candidate_id='456', registered=True, district='09', campaign='EV27')
+        op = self.store.begin('event', 1, '456', 2, True, payload, 'https://staging.example/api/v1')
+        self.store.defer_operation(op, 60, 'http_403', blocked=True)
+        self.store.close()
+        self.store = Store(self.database)
+        restored = self.store.pending()[0]
+        self.assertEqual(json.loads(restored['payload']), payload)
+        self.assertEqual(restored['api_base'], 'https://staging.example/api/v1')
+        self.assertEqual(restored['last_error'], 'http_403')
+        self.assertIsNone(restored['next_poll'])
+        self.assertEqual(restored['attempts'], 1)
+
+    def test_legacy_schema_upgrade_preserves_appointments_and_requests(self):
+        self.store.appoint(1, 3)
+        self.store.accept(1, 3)
+        op = self.store.begin('old-event', 1, '456', 2, True)
+        self.store.execute('DROP TABLE operation_requests')
+        self.store.close()
+        self.store = Store(self.database)
+        self.assertEqual(self.store.targets(3), [1])
+        restored = self.store.pending()[0]
+        self.assertEqual(restored['id'], op['id'])
+        self.assertIsNone(restored['payload'])
+        self.assertEqual(self.store.rows('SELECT * FROM operation_requests'), [])
 
     def test_identity_collision_does_not_reassign_other_member(self):
         s = self.store
@@ -185,8 +212,8 @@ class MySQLCalendarTests(test_core.CalendarIntegrationTests):
         self.store.close()
         self.store = mysql_store
         self.service.store = self.store
-        self.store.map_identity(1, 'candidate-1')
-        self.store.map_identity(2, 'candidate-2')
+        self.store.map_identity(1, '456')
+        self.store.map_identity(2, '457')
         for candidate in (1, 2):
             self.store.appoint(candidate, 3)
             self.store.accept(candidate, 3)

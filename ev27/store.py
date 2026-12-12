@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import sqlite3
 import uuid
+import time
 
 from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
@@ -71,7 +72,10 @@ class Store:
             CREATE TABLE IF NOT EXISTS audit (
                 id INTEGER PRIMARY KEY, at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 actor INTEGER, action TEXT NOT NULL, details TEXT NOT NULL);
-            PRAGMA user_version=2;
+            CREATE TABLE IF NOT EXISTS operation_requests (
+                id TEXT PRIMARY KEY, payload TEXT NOT NULL, api_base TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0, next_poll REAL, last_error TEXT);
+            PRAGMA user_version=3;
         ''')
 
     def bind_guild(self, guild_id):
@@ -208,20 +212,39 @@ class Store:
         return self.execute(query, (event_id, kind)).rowcount == 1
 
     def pending(self, event_id=None, candidate=None):
+        query = """SELECT o.*, r.payload, r.api_base, r.attempts, r.next_poll, r.last_error
+                   FROM operations o LEFT JOIN operation_requests r ON o.id=r.id
+                   WHERE o.state='pending'"""
         if event_id is None:
-            return self.rows("SELECT * FROM operations WHERE state='pending'")
-        rows = self.rows("SELECT * FROM operations WHERE event_id=? AND candidate=? AND state='pending'", (event_id, candidate))
+            return self.rows(query)
+        rows = self.rows(query + ' AND o.event_id=? AND o.candidate=?', (event_id, candidate))
         return rows[0] if rows else None
 
-    def begin(self, event_id, candidate, calendar_id, actor, desired):
+    def begin(self, event_id, candidate, calendar_id, actor, desired, payload=None, api_base=None):
         existing = self.pending(event_id, candidate)
         if existing:
             return existing
         op = dict(id=str(uuid.uuid4()), event_id=event_id, candidate=candidate,
                   calendar_id=calendar_id, actor=actor, desired=int(desired), state='pending')
-        self.execute('INSERT INTO operations(id,event_id,candidate,calendar_id,actor,desired,state) VALUES(?,?,?,?,?,?,?)',
-                     tuple(op.values()))
-        return op
+        statements = [('INSERT INTO operations(id,event_id,candidate,calendar_id,actor,desired,state) VALUES(?,?,?,?,?,?,?)', tuple(op.values()))]
+        if payload is not None:
+            statements.append(('INSERT INTO operation_requests(id,payload,api_base) VALUES(?,?,?)',
+                               (op['id'], json.dumps(payload), api_base)))
+        if self.engine:
+            with self.engine.begin() as connection:
+                for query, args in statements:
+                    connection.exec_driver_sql(query.replace('?', '%s'), args)
+        else:
+            with self.conn:
+                for query, args in statements:
+                    self.conn.execute(query, args)
+        return self.pending(event_id, candidate)
+
+    def defer_operation(self, op, interval, error=None, blocked=False):
+        attempts = min((op.get('attempts') or 0) + 1, 16)
+        due = None if blocked else time.time() + min(interval * 2 ** (attempts - 1), 900)
+        self.execute('UPDATE operation_requests SET attempts=?,next_poll=?,last_error=? WHERE id=?',
+                     (attempts, due, error, op['id']))
 
     def finish(self, operation, state):
         if state not in {'confirmed', 'failed'}:

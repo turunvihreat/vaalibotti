@@ -1,113 +1,71 @@
-# Proposed EV27 calendar API (not an existing API)
+# Calendar API integration
 
-This contract must be implemented in the calendar application before live integration
-is enabled. The existing event creation API is unrelated. No calendar server source
-is present in this repository. The test fixture implements this contract in memory.
+The supplied [BOT_INTEGRATION.md](BOT_INTEGRATION.md) is the authoritative wire
+contract. It replaces the former proposed `/api/v1/ev27` endpoints. This repository
+implements the bot client and an HTTP test fixture; it does not provision the calendar.
 
-All endpoints below are relative to `/api/v1/ev27`. Use HTTPS and a dedicated
-`api-key` header credential restricted to the configured district/campaign and
-candidate participation. Redirects are rejected. Invalid credentials return 403;
-out-of-scope identities or events return 403/404. Never return another campaign's
-records. The server validates candidate eligibility; a Discord identity mapping
-alone is not evidence of calendar eligibility.
+## Configuration and routes
 
-## Discovery
+`EV27_CALENDAR_URL` is the canonical HTTPS API base ending in `/api/v1`.
+Redirects are rejected. Discovery and participation have independent bot and server
+flags; start with discovery in staging. Production remains disabled.
 
-`GET /events?district=<id>&campaign=EV27`
+| Method and relative path | Authentication | Response |
+| --- | --- | --- |
+| GET `/events?district=…&campaign=…` | Public; no key sent | 200 `{"events": [...]}` complete snapshot |
+| GET `/events/{event_id}?district=…&campaign=…` | Public; no key sent | 200 `{"event": {...}}`, or 404 |
+| PUT `/candidates/operations/{uuid}` | `api-key` header | 200 terminal, 202 pending |
+| GET `/candidates/operations/{uuid}` | `api-key` header | 200 terminal/not_found, 202 pending |
 
-Return HTTP 200 with a complete, non-paginated snapshot:
+Use stable event UUID strings and numeric candidate node IDs serialized as strings.
+Verify Discord identity links out of band using the administrator's candidate roster.
+The Drupal key_auth service user needs `use key authentication`,
+`use candidate participation api`, and an enabled district/campaign scope.
 
-```json
-{
-  "events": [{
-    "id": "event-123",
-    "title": "Campaign day",
-    "start": "2027-03-20T10:00:00+02:00",
-    "location": "Market square",
-    "url": "https://calendar.example/events/123",
-    "district": "district-id",
-    "campaign": "EV27",
-    "status": "scheduled",
-    "public": true,
-    "registration_open": true,
-    "registration_closes": "2027-03-19T18:00:00+02:00"
-  }]
-}
-```
+Events contain `id`, `title`, `start`, `location`, `url`, `district`, `campaign`,
+`status`, `public`, `registration_open`, and nullable/optional `registration_closes`.
+IDs are at most 100 characters, titles 256, locations 1000; URLs use HTTPS, timestamps
+include offsets, and flags are JSON booleans. Status is `scheduled` or `cancelled`.
+The API returns only publicly approved events. The bot validates a complete snapshot
+before applying it; malformed/failed responses never erase cached state.
 
-IDs are stable strings of at most 100 characters. Titles are at most 256 characters,
-locations at most 1000. Timestamps must include timezone offsets. `public` means
-approved for the configured campaign channel's audience, not necessarily the whole
-internet. Both boolean fields are mandatory and must be JSON booleans.
+## Participation and recovery
 
-Include cancelled and changed events previously advertised by this integration;
-`status` is `scheduled` or `cancelled`. `registration_closes` may be null or omitted.
-An absent event becomes unavailable in the bot, with registration disabled and no
-reminders. Absence alone never implies cancellation. Restricted events use
-`public: false`; the bot removes any previously published card.
-
-`GET /events/{percent-encoded-event-id}?district=<id>&campaign=EV27`
-
-Return `{"event": {...}}` with the same fields. This endpoint supplies live state
-before each registration or cancellation. Return 404 for unavailable events.
-
-## Participation operations
-
-`PUT /operations/{uuid}`
+Before PUT, persist a UUID and exactly these fields:
 
 ```json
 {
-  "event_id": "event-123",
-  "candidate_id": "candidate-456",
+  "event_id": "63fa86fe-3fce-4a63-8bbb-d0335802617d",
+  "candidate_id": "456",
   "registered": true,
-  "district": "district-id",
+  "district": "09",
   "campaign": "EV27"
 }
 ```
 
-`registered: false` cancels participation. Apply the desired state atomically with
-a unique registration per event/candidate. Repeated registrations and cancellations
-are successful no-ops when the desired state already holds.
+Responses contain `id`, `event_id`, `candidate_id`, `registered`, and `state`.
+States are `confirmed`, `pending`, and `failed`; failures include an `error` code.
+`registered` echoes the request, including failures, and is not current attendance.
+Unknown GET requests return 200 `{"id":"<uuid>","state":"not_found"}`.
 
-The UUID is an idempotency key, persisted by the bot before transmission. Persist
-its payload and result atomically with the participation change. An identical
-retry returns the same operation; a different payload for the UUID returns 409.
-Do not queue an operation without first persisting its status. Validate scope,
-candidate eligibility, capacity, deadline and event status on the server. A rejected
-business operation must be recorded as `failed` and returned with HTTP 200 so the
-bot can distinguish rejection from an uncertain transport failure.
+The bot resolves outstanding operations before new actions, persists bounded polling
+backoff across restarts, and never automatically resends writes. Explicit retries
+may resend the original UUID/payload after `not_found` and reauthorization.
+400/403/409 require operator attention; transport errors and 5xx remain uncertain.
+No success is reported until a matching `confirmed` response is received.
+Endpoint/scope changes cannot replay unresolved requests against another calendar.
+The calendar owns canonical attendance; operation history is not an attendance list.
 
-Return HTTP 200 for terminal results or 202 for pending:
+New registrations require live eligible event details. Withdrawals bypass discovery
+and detail requirements, including detail 404; server scope checks remain authoritative.
 
-```json
-{
-  "id": "operation-uuid",
-  "event_id": "event-123",
-  "candidate_id": "candidate-456",
-  "registered": true,
-  "state": "confirmed"
-}
-```
+## Discord behavior
 
-States: `pending`, `confirmed`, `failed`. `registered` echoes the **requested** state,
-including for failed operations. Confirmation means the participation change has
-committed; it is never an optimistic acknowledgement.
+Missing events retain cards with actions disabled and reminders stopped. Explicit
+cancellations update cards; failed snapshots preserve existing state. These choices
+are bot policy and intentionally differ from the API document's card-removal advice.
 
-`GET /operations/{uuid}` returns the same envelope. It must be read-after-write
-consistent. For an unknown operation return HTTP 200 with
-`{"id":"operation-uuid","state":"not_found"}`. A previously accepted operation
-must never become `not_found`. Operation records must outlive the campaign.
-The bot can retry an unknown request with its original UUID after reauthorisation.
-It never automatically resubmits pending writes in the background.
-
-The server also owns canonical attendance lookup for organisers (outside this bot's
-UI). The bot uses operation lookup to reconcile each request and retains request
-history, not a separate authoritative attendance list.
-
-## Rollout
-
-Implement and test these endpoints in the calendar repository. Verify filters,
-credential scope, candidate identifiers, deadline/capacity handling, atomic
-idempotency and request status recovery in staging. Enable calendar discovery first,
-then participant registration using the separate configuration flags. Do not point
-the adapter at an assumed participant endpoint on the production calendar.
+Scheduled reminders remain at seven days and 24 hours, with no catch-up after downtime.
+Delivered reminder kinds are not reset by rescheduling. `/ek27 muistuta` sends an
+additional administrator-requested reminder without changing the existing card or
+scheduled reminder claims. See [README.md](README.md) for rollout and recovery.

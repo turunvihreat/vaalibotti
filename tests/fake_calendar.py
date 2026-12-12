@@ -8,13 +8,14 @@ class FakeCalendar:
         self.operations = {}
         self.attendance = set()
         self.calls = []
+        self.payloads = {}
         self.pending = False
         self.fail = False
         self.app = web.Application()
-        self.app.router.add_get('/api/v1/ev27/events', self.list_events)
-        self.app.router.add_get('/api/v1/ev27/events/{event_id}', self.event)
-        self.app.router.add_put('/api/v1/ev27/operations/{operation}', self.submit)
-        self.app.router.add_get('/api/v1/ev27/operations/{operation}', self.operation)
+        self.app.router.add_get('/api/v1/events', self.list_events)
+        self.app.router.add_get('/api/v1/events/{event_id}', self.event)
+        self.app.router.add_put('/api/v1/candidates/operations/{operation}', self.submit)
+        self.app.router.add_get('/api/v1/candidates/operations/{operation}', self.operation)
         self.runner = None
 
     async def start(self):
@@ -22,14 +23,17 @@ class FakeCalendar:
         await self.runner.setup()
         site = web.TCPSite(self.runner, '127.0.0.1', 0)
         await site.start()
-        self.url = f'http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}'
+        self.url = f'http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}/api/v1'
 
     async def close(self):
         await self.runner.cleanup()
 
     def check(self, request):
-        if request.headers.get('api-key') != 'test-key':
-            raise web.HTTPForbidden()
+        if '/candidates/operations/' in request.path:
+            if request.headers.get('api-key') != 'test-key':
+                raise web.HTTPForbidden()
+        elif 'api-key' in request.headers:
+            raise web.HTTPBadRequest(text='Discovery must not send credentials')
         if self.fail:
             raise web.HTTPServiceUnavailable()
 
@@ -50,17 +54,21 @@ class FakeCalendar:
         self.check(request)
         op_id = request.match_info['operation']
         payload = await request.json()
+        if set(payload) != {'event_id', 'candidate_id', 'registered', 'district', 'campaign'}:
+            raise web.HTTPBadRequest()
         self.calls.append((op_id, payload))
         existing = self.operations.get(op_id)
         if existing:
-            if any(existing[k] != payload[k] for k in ('event_id', 'candidate_id', 'registered')):
+            if self.payloads[op_id] != payload:
                 raise web.HTTPConflict()
-            return web.json_response(existing)
+            return web.json_response(existing, status=202 if existing['state'] == 'pending' else 200)
         event = self.events.get(payload['event_id'])
-        failed = (not event or (payload['registered'] and
-                  (not event['registration_open'] or event['status'] == 'cancelled')))
+        failed = payload['registered'] and (not event or not event['registration_open'] or event['status'] == 'cancelled')
         result = dict(id=op_id, event_id=payload['event_id'], candidate_id=payload['candidate_id'],
                       registered=payload['registered'], state='failed' if failed else 'pending' if self.pending else 'confirmed')
+        if failed:
+            result['error'] = 'registration_closed'
+        self.payloads[op_id] = payload.copy()
         self.operations[op_id] = result
         if result['state'] == 'confirmed':
             pair = (payload['event_id'], payload['candidate_id'])
@@ -73,4 +81,5 @@ class FakeCalendar:
     async def operation(self, request):
         self.check(request)
         op_id = request.match_info['operation']
-        return web.json_response(self.operations.get(op_id, {'id': op_id, 'state': 'not_found'}))
+        result = self.operations.get(op_id, {'id': op_id, 'state': 'not_found'})
+        return web.json_response(result, status=202 if result['state'] == 'pending' else 200)

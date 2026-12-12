@@ -45,7 +45,9 @@ class Config:
             parsed = urlparse(url)
             if parsed.scheme != 'https' or not parsed.netloc or parsed.username or parsed.password:
                 raise ValueError('EV27_CALENDAR_URL must be an HTTPS URL without credentials')
-            if not key:
+            if parsed.query or parsed.fragment or not parsed.path.endswith('/api/v1'):
+                raise ValueError('EV27_CALENDAR_URL must end in /api/v1 without query or fragment')
+            if registration and not key:
                 raise ValueError('EV27_CALENDAR_KEY is required')
         ids = [int(required(name)) for name in
                ('GUILD_ID', 'CANDIDATE_ROLE_ID', 'MANAGER_ROLE_ID', 'CHANNEL_ID')]

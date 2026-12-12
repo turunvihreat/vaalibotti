@@ -132,6 +132,7 @@ Nomination sends a direct message to the selected member.
 | `/ek27 tunniste ehdokas kalenteritunniste` | Administrator maps a verified candidate to a calendar ID |
 | `/ek27 osallistu tapahtuma ehdokas` | Register a candidate by stable event ID |
 | `/ek27 peru tapahtuma ehdokas` | Cancel participation |
+| `/ek27 muistuta tapahtuma` | Administrator sends an extra event reminder, preserving the original card |
 | `/ek27 tila` | Administrator checks configuration and pending operations |
 | `/ek27 ohje` | Finnish user guidance |
 
@@ -179,16 +180,46 @@ from Discord's current snapshot. Administrators should revoke such appointments.
 
 ## Calendar integration and recovery
 
-See [CALENDAR_API.md](CALENDAR_API.md). These are proposed endpoints, **not verified
-features of the production calendar**. Calendar server changes are outside this
-repository. After verifying staging, enable `EV27_CALENDAR_ENABLED=true` with a
-separate HTTPS URL/API credential, then `EV27_REGISTRATION_ENABLED=true`.
+See [BOT_INTEGRATION.md](BOT_INTEGRATION.md) for the supplied API contract and
+[CALENDAR_API.md](CALENDAR_API.md) for bot behavior. Production integration remains
+disabled. Obtain the administrator-confirmed staging base URL ending in `/api/v1`.
+Set `EV27_CALENDAR_URL` to that full base, then enable `EV27_CALENDAR_ENABLED=true`
+for public discovery. Discovery sends no API key.
 
-Operation IDs survive crashes. Network failures do not produce success messages.
-The background worker reads operation status without replaying writes. If a request
-was never received, repeat the same action to resend the same ID. Resolve an earlier
-uncertain action before submitting its opposite. Administrator mapping changes are
-blocked once an identity has been used, preventing accidental orphaned attendance.
+For participation, obtain the verified numeric candidate-node roster and link each
+Discord candidate using `/ek27 tunniste`. Configure `EV27_CALENDAR_KEY` from Drupal
+key_auth: its service user requires `use key authentication`,
+`use candidate participation api`, and an enabled district/campaign scope. Set
+`EV27_REGISTRATION_ENABLED=true` only after discovery and staging tests pass.
+The server has separate discovery/participation flags that its administrator must enable.
+Keys are sent only on operation requests. Rotation on the same Drupal service user
+preserves operation access.
+
+Operation IDs, exact five-field payloads and endpoint provenance survive crashes.
+The worker performs GET recovery with exponential backoff from the poll interval
+up to 15 minutes; it never replays writes. After a `not_found` lookup, explicitly
+repeat the same action to resend the original UUID and unchanged payload. Opposite
+actions wait for resolution. Withdrawals via `/ek27 peru` remain possible after
+closure, cancellation, or event detail 404; the server checks scope.
+
+HTTP 400/403/409 blocks automatic polling until an explicit retry. Correct the
+payload/credential/scope problem first; investigate UUID conflicts with the calendar
+administrator. `/ek27 tila` lists unresolved UUIDs and safe error codes. Uncertain
+operations are never marked successful or discarded automatically.
+
+An additive `operation_requests` table is created automatically on SQLite and
+MySQL/MariaDB; existing tables and attendance history are preserved. No ALTER
+privilege is required. Back up the database before upgrading. Any legacy pending
+operation without stored payload/provenance blocks participation, as does a pending
+request for another endpoint or scope. Resolve it against its original server before
+switching APIs; do not copy it to the new endpoint or delete it to bypass the block.
+Mapping changes remain blocked once an identity has been used.
+
+Administrators can use `/ek27 muistuta tapahtuma:<event-id>` to send an extra reminder
+for a visible, scheduled future event. The bot fetches current details, posts in the
+configured event channel, and privately returns a message link. Original cards,
+participation and scheduled reminder claims remain unchanged. Failed or uncertain
+sends are never retried automatically: inspect the channel before invoking again.
 
 Reminders occur in the poll window seven days and 24 hours before an event, with
 no catch-up after downtime. A reminder is claimed before sending: uncertain Discord
@@ -196,7 +227,8 @@ sends can lose a reminder, but cannot generate repeated reminders. Rescheduling 
 event does not reset already delivered reminder kinds. Discord renders event times
 in each reader's local timezone, including Finnish daylight-saving transitions.
 
-Event cards are edited as the calendar changes. Restricted events' cards are removed.
+Event cards are edited as the calendar changes. Missing events retain their cards
+with actions disabled and reminders stopped. Explicitly restricted events' cards are removed.
 A failed fetch does not erase the previous snapshot; live checks still protect
 registration. Each sync failure is logged without API keys or raw calendar bodies.
 Inspect logs and `/ek27 tila`; unexpected pending operations need calendar-side checks.

@@ -1,4 +1,6 @@
 import asyncio
+import json
+import time
 from datetime import datetime, timezone
 import os
 from pathlib import Path
@@ -57,14 +59,14 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.store.active_count(4), 0)
 
     def test_identity_and_pending_protection(self):
-        self.store.map_identity(1, 'candidate-1')
-        self.store.begin('event-1', 1, 'candidate-1', 1, True)
+        self.store.map_identity(1, '456')
+        self.store.begin('event-1', 1, '456', 1, True)
         with self.assertRaises(ValueError):
-            self.store.map_identity(1, 'candidate-2')
+            self.store.map_identity(1, '457')
         op = self.store.pending('event-1', 1)
         self.store.finish(op['id'], 'confirmed')
         with self.assertRaises(ValueError):
-            self.store.map_identity(1, 'candidate-2')
+            self.store.map_identity(1, '457')
 
     def test_persistence_and_deduplication(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -77,7 +79,7 @@ class StoreTests(unittest.TestCase):
             store.save_event(event())
             store.message('event-1', 456)
             self.assertTrue(store.claim_reminder('event-1', '7d'))
-            op = store.begin('event-1', 1, 'candidate-1', 2, True)
+            op = store.begin('event-1', 1, '456', 2, True)
             store.close()
             store = Store(path)
             self.assertEqual(store.targets(2), [1])
@@ -125,6 +127,25 @@ class ValidationTests(unittest.TestCase):
                 Config.load()
 
 
+class CalendarConfigTests(unittest.TestCase):
+    def test_discovery_without_key_and_canonical_base(self):
+        env = dict(EV27_TOKEN='test', EV27_GUILD_ID='1', EV27_CANDIDATE_ROLE_ID='2',
+                   EV27_MANAGER_ROLE_ID='3', EV27_CHANNEL_ID='4', EV27_DISTRICT='09',
+                   EV27_CALENDAR_ENABLED='true', EV27_CALENDAR_URL='https://staging.example/api/v1/')
+        with patch.dict(os.environ, env, clear=True), patch('ev27.config.load_dotenv'):
+            self.assertEqual(Config.load().calendar_url, 'https://staging.example/api/v1')
+            os.environ['EV27_REGISTRATION_ENABLED'] = 'true'
+            with self.assertRaises(ValueError):
+                Config.load()
+            os.environ['EV27_CALENDAR_KEY'] = 'test-key'
+            Config.load()
+            for url in ('https://staging.example', 'https://staging.example/api/v1/ev27',
+                        'https://staging.example/api/v1?key=secret'):
+                os.environ['EV27_CALENDAR_URL'] = url
+                with self.assertRaises(ValueError):
+                    Config.load()
+
+
 class CalendarIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.fixture = FakeCalendar([event()])
@@ -138,8 +159,8 @@ class CalendarIntegrationTests(unittest.IsolatedAsyncioTestCase):
         async def member(member):
             return member in self.members
         self.service = Service(self.store, self.calendar, candidate, member, True)
-        self.store.map_identity(1, 'candidate-1')
-        self.store.map_identity(2, 'candidate-2')
+        self.store.map_identity(1, '456')
+        self.store.map_identity(2, '457')
         for c in (1, 2):
             self.store.appoint(c, 3)
             self.store.accept(c, 3)
@@ -157,7 +178,7 @@ class CalendarIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.service.targets(3), [1, 2])
         await self.service.register(3, 1, 'event-1', True)
         await self.service.register(1, 1, 'event-1', True)
-        self.assertEqual(self.fixture.attendance, {('event-1', 'candidate-1')})
+        self.assertEqual(self.fixture.attendance, {('event-1', '456')})
         await self.service.register(3, 1, 'event-1', False)
         self.assertEqual(self.fixture.attendance, set())
 
@@ -220,12 +241,14 @@ class CalendarIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.pending(), [])
 
     async def test_never_received_request_reuses_operation_id(self):
-        op = self.store.begin('event-1', 1, 'candidate-1', 1, True)
+        op = self.store.begin('event-1', 1, '456', 1, True,
+                              self.calendar.payload('event-1', '456', True), self.calendar.url)
         await self.service.register(1, 1, 'event-1', True)
         self.assertEqual(self.fixture.calls[0][0], op['id'])
 
     async def test_uncertain_request_can_be_resolved_after_registration_closes(self):
-        self.store.begin('event-1', 1, 'candidate-1', 1, True)
+        self.store.begin('event-1', 1, '456', 1, True,
+                              self.calendar.payload('event-1', '456', True), self.calendar.url)
         self.fixture.events['event-1']['registration_open'] = False
         # Replay the original ID so the calendar can durably reject it. This is
         # recovery of an existing request, never a new closed registration.
@@ -245,12 +268,14 @@ class CalendarIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.fixture.calls), 1)
         op = self.store.pending()[0]
         self.fixture.operations[op['id']]['state'] = 'confirmed'
+        self.store.execute('UPDATE operation_requests SET next_poll=0')
         await self.service.reconcile_operations()
         self.assertEqual(self.store.pending(), [])
 
     async def test_mismatched_confirmation_cannot_succeed(self):
-        op = self.store.begin('event-1', 1, 'candidate-1', 1, True)
-        response = dict(id=op['id'], event_id='different-event', candidate_id='candidate-1', registered=True, state='confirmed')
+        op = self.store.begin('event-1', 1, '456', 1, True,
+                              self.calendar.payload('event-1', '456', True), self.calendar.url)
+        response = dict(id=op['id'], event_id='different-event', candidate_id='456', registered=True, state='confirmed')
         with self.assertRaises(CalendarError):
             Calendar.result(op, response)
 
@@ -259,3 +284,67 @@ class CalendarIntegrationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(CalendarError):
             await self.service.register(1, 1, 'event-1', True)
         self.assertEqual(self.fixture.attendance, set())
+
+    async def test_public_discovery_and_non_json_auth_error(self):
+        self.calendar.headers = {'api-key': 'wrong-key'}
+        self.assertEqual(len(await self.calendar.events()), 1)
+        with self.assertRaises(CalendarError) as caught:
+            await self.service.register(1, 1, 'event-1', True)
+        self.assertEqual(caught.exception.status, 403)
+        op = self.store.pending()[0]
+        self.assertEqual(op['last_error'], 'http_403')
+        self.assertIsNone(op['next_poll'])
+        with patch.object(self.calendar, 'operation', side_effect=AssertionError('blocked poll')):
+            await self.service.reconcile_operations()
+        self.calendar.headers = {'api-key': 'test-key'}
+        await self.service.register(1, 1, 'event-1', True)
+        self.assertEqual(self.fixture.calls[0][0], op['id'])
+
+    async def test_withdrawal_and_recovery_when_event_disappears(self):
+        await self.service.register(1, 1, 'event-1', True)
+        del self.fixture.events['event-1']
+        await self.service.register(1, 1, 'event-1', False)
+        self.assertEqual(self.fixture.attendance, set())
+        self.assertFalse(self.fixture.calls[-1][1]['registered'])
+
+    async def test_pending_recovery_does_not_require_event_details(self):
+        self.fixture.pending = True
+        with self.assertRaises(UserError):
+            await self.service.register(1, 1, 'event-1', True)
+        op = self.store.pending()[0]
+        del self.fixture.events['event-1']
+        self.fixture.operations[op['id']]['state'] = 'confirmed'
+        await self.service.register(1, 1, 'event-1', True)
+        self.assertEqual(self.store.pending(), [])
+        self.assertEqual(len(self.fixture.calls), 1)
+
+    async def test_legacy_or_changed_scope_blocks_new_writes(self):
+        self.store.begin('old-event', 1, '456', 1, True)
+        with self.assertRaises(CalendarError):
+            await self.service.register(2, 2, 'event-1', True)
+        self.assertEqual(self.fixture.calls, [])
+        self.store.execute('DELETE FROM operations')
+        self.fixture.pending = True
+        with self.assertRaises(UserError):
+            await self.service.register(1, 1, 'event-1', True)
+        self.calendar.campaign = 'changed'
+        with self.assertRaises(CalendarError):
+            await self.service.register(2, 2, 'event-1', False)
+        self.assertEqual(len(self.fixture.calls), 1)
+
+    async def test_backoff_is_bounded_and_background_never_resubmits(self):
+        self.fixture.pending = True
+        with self.assertRaises(UserError):
+            await self.service.register(1, 1, 'event-1', True)
+        op = self.store.pending()[0]
+        with patch.object(self.calendar, 'operation', side_effect=AssertionError('early poll')):
+            await self.service.reconcile_operations()
+        for _ in range(18):
+            op = self.store.pending()[0]
+            self.store.execute('UPDATE operation_requests SET next_poll=0')
+            await self.service.reconcile_operations()
+        op = self.store.pending()[0]
+        self.assertLessEqual(op['next_poll'] - time.time(), 900)
+        self.assertGreater(op['next_poll'] - time.time(), 890)
+        self.assertEqual(len(self.fixture.calls), 1)
+        self.assertEqual(op['payload'], json.dumps(self.fixture.calls[0][1]))
