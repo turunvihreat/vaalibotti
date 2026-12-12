@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 
-from ev27.bot import CandidatePicker, EV27Bot, EventView, InvitationView
+from ev27.bot import EVENT_PRETEXT, CandidatePicker, EV27Bot, EventView, InvitationView
 from ev27.config import Config
 from ev27.service import UserError
 from test_core import event
@@ -45,7 +45,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.members = {1: Member(1, [self.candidate_role]), 2: Member(2, [self.candidate_role]),
                         3: Member(3), 4: Member(4)}
         self.channel = MagicMock(spec=discord.TextChannel)
-        self.channel.send = AsyncMock(return_value=SimpleNamespace(id=999))
+        self.channel.send = AsyncMock(side_effect=(SimpleNamespace(id=i) for i in range(999, 1100)))
         self.partial = SimpleNamespace(edit=AsyncMock(), delete=AsyncMock())
         self.channel.get_partial_message.return_value = self.partial
         self.guild = SimpleNamespace(id=10, name='District server', me=SimpleNamespace(top_role=Role(100, 10),
@@ -424,7 +424,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TimeoutError):
             await self.bot.sync_events()
         self.assertEqual(self.bot.store.event('332')['message_id'], -1)
-        self.channel.send.side_effect = None
+        self.channel.send.side_effect = (SimpleNamespace(id=i) for i in range(999, 1100))
         await self.bot.sync_events()
         self.assertEqual(self.channel.send.await_count, 1)
 
@@ -442,10 +442,10 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         interaction = self.interaction(4)
         await self.command('muistuta')(interaction, '332')
         self.assertEqual(self.channel.send.await_count, 2)
-        self.assertNotIn('view', self.channel.send.call_args.kwargs)
+        self.assertIn('view', self.channel.send.call_args.kwargs)
         self.assertEqual(self.bot.store.event('332'), before)
         self.assertFalse(self.bot.store.claim_reminder('332', '7d'))
-        self.assertIn('/10/40/999', interaction.followup.send.call_args.args[0])
+        self.assertIn('/10/40/1000', interaction.followup.send.call_args.args[0])
         self.assertEqual(self.bot.store.pending(), [])
 
     async def test_extra_reminder_permissions_validation_and_uncertain_send(self):
@@ -480,7 +480,8 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_separate_channel_receives_scheduled_and_manual_reminders(self):
         reminders = MagicMock(spec=discord.TextChannel)
-        reminders.send = AsyncMock(return_value=SimpleNamespace(id=888))
+        reminders.get_partial_message.return_value = self.partial
+        reminders.send = AsyncMock(side_effect=(SimpleNamespace(id=i) for i in range(888, 900)))
         self.bot.cfg = replace(self.bot.cfg, reminder_channel_id=50)
         self.guild.get_channel = lambda cid: {40: self.channel, 50: reminders}.get(cid)
         due = (datetime.now(timezone.utc) + timedelta(days=7, seconds=-2)).isoformat()
@@ -491,13 +492,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.channel.send.assert_awaited_once()
         self.assertIn('view', self.channel.send.call_args.kwargs)
         reminders.send.assert_awaited_once()
-        self.assertIn('7d', reminders.send.call_args.args[0])
+        self.assertEqual(reminders.send.call_args.args[0], EVENT_PRETEXT)
         self.members[4].guild_permissions.manage_guild = True
         interaction = self.interaction(4)
         await self.command('muistuta')(interaction, '332')
         self.assertEqual(reminders.send.await_count, 2)
         self.channel.send.assert_awaited_once()
-        self.assertIn('/10/50/888', interaction.followup.send.call_args.args[0])
+        self.assertIn('/10/50/889', interaction.followup.send.call_args.args[0])
         await self.bot.sync_events()
         self.assertEqual(reminders.send.await_count, 2)
         self.assertEqual(self.bot.store.event('332')['message_id'], 999)
@@ -517,5 +518,37 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.bot.service.calendar.current_event = AsyncMock(return_value=event(id=identifier))
         await self.command('muistuta')(self.interaction(4), identifier)
         self.bot.service.calendar.current_event.assert_awaited_once_with(identifier)
-        self.assertIn(identifier, self.channel.send.call_args.kwargs['embed'].footer.text)
+        self.assertIsNone(self.channel.send.call_args.kwargs['embed'].footer.text)
         self.channel.send.assert_awaited_once()
+
+    async def test_reminder_buttons_are_bound_to_saved_message_and_survive_restore(self):
+        self.bot.cfg = replace(self.bot.cfg, reminder_channel_id=50)
+        self.bot.store.save_event(event())
+        self.bot.store.add_event_message('332', 888, 50)
+        self.activate(1, 3)
+        with patch.object(self.bot, 'add_view') as add_view:
+            self.bot.restore_views()
+            self.assertTrue(any(call.kwargs.get('message_id') == 888 for call in add_view.call_args_list))
+        self.bot.participate = AsyncMock()
+        for message_id, channel_id, allowed in ((888, 50, True), (889, 50, False), (888, 40, False)):
+            interaction = self.interaction(3)
+            interaction.message = SimpleNamespace(id=message_id)
+            interaction.channel_id = channel_id
+            self.bot.participate.reset_mock()
+            await self.bot.choose_candidate(interaction, '332', True)
+            self.assertEqual(self.bot.participate.await_count, int(allowed))
+
+    async def test_all_cards_share_pretext_and_reminder_buttons_update(self):
+        current = event(start=(datetime.now(timezone.utc) + timedelta(days=7, seconds=-2)).isoformat())
+        self.bot.service.calendar.events.return_value = [current]
+        await self.bot.sync_events()
+        self.assertEqual(self.channel.send.await_count, 2)
+        for call in self.channel.send.call_args_list:
+            self.assertEqual(call.args[0], EVENT_PRETEXT)
+            self.assertEqual(len(call.kwargs['view'].children), 2)
+            self.assertIsNone(call.kwargs['embed'].footer.text)
+        self.assertEqual(self.bot.store.event_messages()[0]['message_id'], 1000)
+        self.bot.service.calendar.events.return_value = [dict(current, status='cancelled')]
+        await self.bot.sync_events()
+        self.assertTrue(all(b.disabled for b in self.partial.edit.call_args.kwargs['view'].children))
+        self.assertEqual(self.partial.edit.call_args.kwargs['content'], EVENT_PRETEXT)

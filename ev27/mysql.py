@@ -20,6 +20,9 @@ _TABLES = (
         discord_id BIGINT PRIMARY KEY, calendar_id VARCHAR(100) NOT NULL UNIQUE)''',
     '''CREATE TABLE IF NOT EXISTS events (
         id VARCHAR(100) PRIMARY KEY, data LONGTEXT NOT NULL, message_id BIGINT)''',
+    '''CREATE TABLE IF NOT EXISTS event_messages (
+        message_id BIGINT PRIMARY KEY, event_id VARCHAR(100) NOT NULL, channel_id BIGINT NOT NULL,
+        INDEX event_messages_event(event_id))''',
     '''CREATE TABLE IF NOT EXISTS reminders (
         event_id VARCHAR(100) NOT NULL, kind VARCHAR(10) NOT NULL,
         PRIMARY KEY(event_id,kind))''',

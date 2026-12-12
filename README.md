@@ -207,7 +207,7 @@ payload/credential/scope problem first; investigate UUID conflicts with the cale
 administrator. `/ek27 tila` lists unresolved UUIDs and safe error codes. Uncertain
 operations are never marked successful or discarded automatically.
 
-An additive `operation_requests` table is created automatically on SQLite and
+Additive `operation_requests` and `event_messages` tables are created automatically on SQLite and
 MySQL/MariaDB; existing tables and attendance history are preserved. No ALTER
 privilege is required. Back up the database before upgrading. Any legacy pending
 operation without stored payload/provenance blocks participation, as does a pending
@@ -218,8 +218,11 @@ Mapping changes remain blocked once an identity has been used.
 Administrators can use `/ek27 muistuta tapahtuma:<event-id>` to send an extra reminder
 for a visible, scheduled future event. Use the event UUID returned by the API,
 for example `/ek27 muistuta tapahtuma:e89d2c95-396e-4d8e-a0ea-b3dab7fe79c0`. The bot fetches current details, posts in the
-configured reminder channel, and privately returns a message link. Original cards,
-participation and scheduled reminder claims remain unchanged. Failed or uncertain
+configured reminder channel, and privately returns a message link. All event cards and reminders share the same Finnish introduction and registration/withdrawal
+buttons. Reminder message IDs are persisted so buttons survive restarts and validate
+the correct channel and message. Current event eligibility and appointment authority
+are checked when a button is used. Original cards, participation and scheduled
+reminder claims remain unchanged by a manual reminder. Failed or uncertain
 sends are never retried automatically: inspect the channel before invoking again.
 
 Set `EV27_REMINDER_CHANNEL_ID=1559654388354777090` to route scheduled and
@@ -242,7 +245,7 @@ Inspect logs and `/ek27 tila`; unexpected pending operations need calendar-side 
 
 Card publication is also claimed before transmission. If Discord times out after
 possibly accepting a message, the event has `message_id=-1` and is not automatically
-reposted. Stop the bot, inspect the channel for a card with footer `EV27 · <event ID>`,
+reposted. Stop the bot, inspect the channel for a matching event card using its title and calendar URL,
 and use your database client to set that event's `message_id` to the existing
 message ID. If no card was delivered, set it to NULL to permit a new publication. Restart afterwards.
 This deliberate recovery step prevents duplicate election announcements.

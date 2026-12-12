@@ -75,7 +75,10 @@ class Store:
             CREATE TABLE IF NOT EXISTS operation_requests (
                 id TEXT PRIMARY KEY, payload TEXT NOT NULL, api_base TEXT NOT NULL,
                 attempts INTEGER NOT NULL DEFAULT 0, next_poll REAL, last_error TEXT);
-            PRAGMA user_version=3;
+            CREATE TABLE IF NOT EXISTS event_messages (
+                message_id INTEGER PRIMARY KEY, event_id TEXT NOT NULL, channel_id INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS event_messages_event ON event_messages(event_id);
+            PRAGMA user_version=4;
         ''')
 
     def bind_guild(self, guild_id):
@@ -206,6 +209,22 @@ class Store:
 
     def message(self, event_id, message_id):
         self.execute('UPDATE events SET message_id=? WHERE id=?', (message_id, event_id))
+
+    def add_event_message(self, event_id, message_id, channel_id):
+        self.execute('INSERT INTO event_messages(message_id,event_id,channel_id) VALUES(?,?,?)',
+                     (message_id, event_id, channel_id))
+
+    def event_messages(self, event_id=None):
+        if event_id is None:
+            return self.rows('SELECT * FROM event_messages')
+        return self.rows('SELECT * FROM event_messages WHERE event_id=?', (event_id,))
+
+    def is_event_message(self, event_id, message_id, channel_id):
+        return bool(self.rows('SELECT message_id FROM event_messages WHERE event_id=? AND message_id=? AND channel_id=?',
+                              (event_id, message_id, channel_id)))
+
+    def remove_event_message(self, message_id):
+        self.execute('DELETE FROM event_messages WHERE message_id=?', (message_id,))
 
     def claim_reminder(self, event_id, kind):
         query = 'INSERT IGNORE INTO reminders VALUES(?,?)' if self.engine else 'INSERT OR IGNORE INTO reminders VALUES(?,?)'

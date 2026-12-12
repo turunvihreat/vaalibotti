@@ -21,6 +21,11 @@ from .store import Store, StoreIntegrityError
 log = logging.getLogger('ev27')
 
 
+EVENT_PRETEXT = ('🌿 **Muista tuleva tapahtuma!**\n'
+                 'Jos olet tulossa kampanjoimaan, ilmoita ehdokkaasi mukaan alla olevasta painikkeesta. '
+                 'Näin hän näkyy tapahtumakalenterin osallistujalistalla.')
+
+
 async def reply(interaction, message, **kwargs):
     if interaction.response.is_done():
         await interaction.followup.send(message, ephemeral=True, **kwargs)
@@ -118,6 +123,8 @@ class EV27Bot(discord.Client):
         for row in self.store.events():
             if row['message_id'] and row['message_id'] > 0:
                 self.add_view(EventView(self, row['id']), message_id=row['message_id'])
+        for row in self.store.event_messages():
+            self.add_view(EventView(self, row['event_id']), message_id=row['message_id'])
         for row in self.store.invitations():
             self.add_view(InvitationView(self, row['token']), message_id=row['message_id'])
 
@@ -271,8 +278,13 @@ class EV27Bot(discord.Client):
             self.check_context(interaction)
             await interaction.response.defer(ephemeral=True, thinking=True)
             row = self.store.event(event_id)
-            if (not row or not interaction.message or row['message_id'] != interaction.message.id
-                    or interaction.channel_id != self.cfg.channel_id):
+            message_id = interaction.message.id if interaction.message else None
+            original = (row and message_id == row['message_id']
+                        and interaction.channel_id == self.cfg.channel_id)
+            reminder = (message_id and interaction.channel_id in
+                        {self.cfg.channel_id, self.cfg.reminder_channel_id or self.cfg.channel_id}
+                        and self.store.is_event_message(event_id, message_id, interaction.channel_id))
+            if not row or not (original or reminder):
                 raise UserError('Tapahtumaviesti ei ole enää voimassa.')
             if not self.cfg.registration_enabled:
                 raise UserError('Kalenteri-ilmoittautuminen ei ole vielä käytössä.')
@@ -429,9 +441,12 @@ class EV27Bot(discord.Client):
                         or instant(event['start']) <= datetime.now(timezone.utc)):
                     raise UserError('Muistutuksen voi lähettää vain tulevasta, näkyvästä tapahtumasta.')
                 channel = self.reminder_channel()
+                self.store.save_event(event)
                 self.store.audit(interaction.user.id, 'manual_reminder_attempted', event=tapahtuma)
                 try:
-                    message = await channel.send('Muistutus:', embed=self.embed(event))
+                    message = await channel.send(EVENT_PRETEXT, embed=self.embed(event), view=self.event_view(event))
+                    self.store.add_event_message(event['id'], message.id,
+                                                 self.cfg.reminder_channel_id or self.cfg.channel_id)
                 except Exception as error:
                     self.store.audit(interaction.user.id, 'manual_reminder_uncertain', event=tapahtuma)
                     raise UserError('Muistutuksen toimitusta ei voitu vahvistaa. Tarkista kanava ennen uutta yritystä.') from error
@@ -487,8 +502,29 @@ class EV27Bot(discord.Client):
         embed.add_field(name='Tila', value=('Peruttu' if event['status'] == 'cancelled' else
                         'Ilmoittautuminen avoinna' if can_register(event) and self.cfg.registration_enabled
                         else 'Ilmoittautuminen suljettu / ei käytössä'))
-        embed.set_footer(text='EV27 · ' + event['id'])
         return embed
+
+    def event_view(self, event):
+        enabled = (self.cfg.registration_enabled and event['public']
+                   and event['status'] != 'cancelled' and not event.get('_unavailable'))
+        view = EventView(self, event['id'], enabled=enabled)
+        view.children[0].disabled = not (enabled and can_register(event))
+        return view
+
+    async def update_reminder_cards(self, event):
+        for row in self.store.event_messages(event['id']):
+            channel = self.guild.get_channel(row['channel_id'])
+            if not isinstance(channel, discord.TextChannel):
+                continue
+            message = channel.get_partial_message(row['message_id'])
+            try:
+                if not event['public']:
+                    await message.delete()
+                    self.store.remove_event_message(row['message_id'])
+                else:
+                    await message.edit(content=EVENT_PRETEXT, embed=self.embed(event), view=self.event_view(event))
+            except discord.NotFound:
+                self.store.remove_event_message(row['message_id'])
 
     def reminder_channel(self):
         channel_id = self.cfg.reminder_channel_id or self.cfg.channel_id
@@ -514,6 +550,7 @@ class EV27Bot(discord.Client):
         for event in events:
             row = self.store.event(event['id'])
             if not event['public']:
+                await self.update_reminder_cards(event)
                 if row and row['message_id'] and row['message_id'] > 0:
                     try:
                         await channel.get_partial_message(row['message_id']).delete()
@@ -525,14 +562,10 @@ class EV27Bot(discord.Client):
             self.store.save_event(event)
             row = self.store.event(event['id'])
             message_id = row['message_id']
-            view = EventView(self, event['id'], enabled=self.cfg.registration_enabled and
-                             event['status'] != 'cancelled' and not event.get('_unavailable'))
-            # Registration and cancellation are checked independently by the service.
-            view.children[0].disabled = not (self.cfg.registration_enabled and can_register(event)
-                                             and not event.get('_unavailable'))
+            view = self.event_view(event)
             if message_id and message_id > 0:
                 try:
-                    await channel.get_partial_message(message_id).edit(embed=self.embed(event), view=view)
+                    await channel.get_partial_message(message_id).edit(content=EVENT_PRETEXT, embed=self.embed(event), view=view)
                 except discord.NotFound:
                     self.store.message(event['id'], None)
                     message_id = None
@@ -540,10 +573,11 @@ class EV27Bot(discord.Client):
                 # At-most-once publication: an uncertain Discord send is held for admin review,
                 # rather than risking duplicate campaign announcements after a restart.
                 self.store.message(event['id'], -1)
-                message = await channel.send(embed=self.embed(event), view=view)
+                message = await channel.send(EVENT_PRETEXT, embed=self.embed(event), view=view)
                 self.store.message(event['id'], message.id)
             if row['message_id'] == -1:
                 log.warning('Event %s has an uncertain Discord publication; reconcile using documentation', event['id'])
+            await self.update_reminder_cards(event)
             if event['status'] != 'scheduled' or event.get('_unavailable'):
                 continue
             for days, kind in [(7, '7d'), (1, '24h')]:
@@ -552,7 +586,10 @@ class EV27Bot(discord.Client):
                 if due <= now < due + timedelta(seconds=self.cfg.poll_seconds):
                     reminder_channel = self.reminder_channel()
                     if self.store.claim_reminder(event['id'], kind):
-                        await reminder_channel.send(f'Muistutus ({kind}):', embed=self.embed(event))
+                        message = await reminder_channel.send(
+                            EVENT_PRETEXT, embed=self.embed(event), view=self.event_view(event))
+                        self.store.add_event_message(event['id'], message.id,
+                                                     self.cfg.reminder_channel_id or self.cfg.channel_id)
 
     @tasks.loop(seconds=60)
     async def worker(self):

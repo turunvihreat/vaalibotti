@@ -70,6 +70,19 @@ class StoreContract:
         self.assertIsNone(restored['payload'])
         self.assertEqual(self.store.rows('SELECT * FROM operation_requests'), [])
 
+    def test_multiple_event_messages_survive_restart(self):
+        self.store.save_event(event())
+        self.store.add_event_message('332', 888, 50)
+        self.store.add_event_message('332', 889, 50)
+        self.store.close()
+        self.store = Store(self.database)
+        self.assertEqual(len(self.store.event_messages('332')), 2)
+        self.assertTrue(self.store.is_event_message('332', 888, 50))
+        self.assertFalse(self.store.is_event_message('333', 888, 50))
+        self.assertFalse(self.store.is_event_message('332', 888, 40))
+        self.store.remove_event_message(888)
+        self.assertEqual(self.store.event_messages()[0]['message_id'], 889)
+
     def test_identity_collision_does_not_reassign_other_member(self):
         s = self.store
         s.map_identity(1, 'Candidate-A')
