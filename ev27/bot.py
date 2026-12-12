@@ -427,9 +427,7 @@ class EV27Bot(discord.Client):
                 if (not event['public'] or event['status'] != 'scheduled'
                         or instant(event['start']) <= datetime.now(timezone.utc)):
                     raise UserError('Muistutuksen voi lähettää vain tulevasta, näkyvästä tapahtumasta.')
-                channel = self.guild.get_channel(self.cfg.channel_id)
-                if not isinstance(channel, discord.TextChannel):
-                    raise UserError('Tapahtumakanava puuttuu.')
+                channel = self.reminder_channel()
                 self.store.audit(interaction.user.id, 'manual_reminder_attempted', event=tapahtuma)
                 try:
                     message = await channel.send('Muistutus:', embed=self.embed(event))
@@ -438,7 +436,8 @@ class EV27Bot(discord.Client):
                     raise UserError('Muistutuksen toimitusta ei voitu vahvistaa. Tarkista kanava ennen uutta yritystä.') from error
                 self.store.audit(interaction.user.id, 'manual_reminder_sent', event=tapahtuma, message=message.id)
             await reply(interaction, 'Muistutus lähetetty: '
-                        f'https://discord.com/channels/{self.cfg.guild_id}/{self.cfg.channel_id}/{message.id}')
+                        f'https://discord.com/channels/{self.cfg.guild_id}/'
+                        f'{self.cfg.reminder_channel_id or self.cfg.channel_id}/{message.id}')
 
         @group.command(name='tila', description='Ylläpito: näytä toiminnan tila')
         @app_commands.default_permissions(manage_guild=True)
@@ -489,6 +488,13 @@ class EV27Bot(discord.Client):
                         else 'Ilmoittautuminen suljettu / ei käytössä'))
         embed.set_footer(text='EV27 · ' + event['id'])
         return embed
+
+    def reminder_channel(self):
+        channel_id = self.cfg.reminder_channel_id or self.cfg.channel_id
+        channel = self.guild.get_channel(channel_id)
+        if not isinstance(channel, discord.TextChannel):
+            raise UserError('Muistutuskanava puuttuu tai ei ole tekstikanava.')
+        return channel
 
     async def sync_events(self):
         events = await self.service.calendar.events()
@@ -543,8 +549,9 @@ class EV27Bot(discord.Client):
                 due = instant(event['start']) - timedelta(days=days)
                 # Only this poll window is eligible; no replay after downtime.
                 if due <= now < due + timedelta(seconds=self.cfg.poll_seconds):
+                    reminder_channel = self.reminder_channel()
                     if self.store.claim_reminder(event['id'], kind):
-                        await channel.send(f'Muistutus ({kind}):', embed=self.embed(event))
+                        await reminder_channel.send(f'Muistutus ({kind}):', embed=self.embed(event))
 
     @tasks.loop(seconds=60)
     async def worker(self):

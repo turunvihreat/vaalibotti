@@ -217,9 +217,15 @@ Mapping changes remain blocked once an identity has been used.
 
 Administrators can use `/ek27 muistuta tapahtuma:<event-id>` to send an extra reminder
 for a visible, scheduled future event. The bot fetches current details, posts in the
-configured event channel, and privately returns a message link. Original cards,
+configured reminder channel, and privately returns a message link. Original cards,
 participation and scheduled reminder claims remain unchanged. Failed or uncertain
 sends are never retried automatically: inspect the channel before invoking again.
+
+Set `EV27_REMINDER_CHANNEL_ID=1559654388354777090` to route scheduled and
+administrator-requested reminders to that channel. Event cards and their buttons
+stay in `EV27_CHANNEL_ID`. If the new variable is omitted, reminders use
+`EV27_CHANNEL_ID`. Give the bot View Channel, Send Messages and Embed Links
+permissions in the reminder channel.
 
 Reminders occur in the poll window seven days and 24 hours before an event, with
 no catch-up after downtime. A reminder is claimed before sending: uncertain Discord

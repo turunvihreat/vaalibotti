@@ -146,6 +146,20 @@ class CalendarConfigTests(unittest.TestCase):
                     Config.load()
 
 
+class ReminderConfigTests(unittest.TestCase):
+    def test_optional_reminder_channel(self):
+        env = dict(EV27_TOKEN='test', EV27_GUILD_ID='1', EV27_CANDIDATE_ROLE_ID='2',
+                   EV27_MANAGER_ROLE_ID='3', EV27_CHANNEL_ID='4', EV27_DISTRICT='09')
+        with patch.dict(os.environ, env, clear=True), patch('ev27.config.load_dotenv'):
+            self.assertIsNone(Config.load().reminder_channel_id)
+            os.environ['EV27_REMINDER_CHANNEL_ID'] = '1559654388354777090'
+            self.assertEqual(Config.load().reminder_channel_id, 1559654388354777090)
+            for invalid in ('0', '-1', 'channel-name'):
+                os.environ['EV27_REMINDER_CHANNEL_ID'] = invalid
+                with self.assertRaises(ValueError):
+                    Config.load()
+
+
 class CalendarIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.fixture = FakeCalendar([event()])

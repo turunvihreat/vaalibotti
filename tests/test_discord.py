@@ -477,3 +477,36 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(UserError, 'Kalenterihaku'):
             await self.command('muistuta')(self.interaction(4), 'event-1')
         self.channel.send.assert_not_awaited()
+
+    async def test_separate_channel_receives_scheduled_and_manual_reminders(self):
+        reminders = MagicMock(spec=discord.TextChannel)
+        reminders.send = AsyncMock(return_value=SimpleNamespace(id=888))
+        self.bot.cfg = replace(self.bot.cfg, reminder_channel_id=50)
+        self.guild.get_channel = lambda cid: {40: self.channel, 50: reminders}.get(cid)
+        due = (datetime.now(timezone.utc) + timedelta(days=7, seconds=-2)).isoformat()
+        current = event(start=due)
+        self.bot.service.calendar.events.return_value = [current]
+        self.bot.service.calendar.current_event = AsyncMock(return_value=current)
+        await self.bot.sync_events()
+        self.channel.send.assert_awaited_once()
+        self.assertIn('view', self.channel.send.call_args.kwargs)
+        reminders.send.assert_awaited_once()
+        self.assertIn('7d', reminders.send.call_args.args[0])
+        self.members[4].guild_permissions.manage_guild = True
+        interaction = self.interaction(4)
+        await self.command('muistuta')(interaction, 'event-1')
+        self.assertEqual(reminders.send.await_count, 2)
+        self.channel.send.assert_awaited_once()
+        self.assertIn('/10/50/888', interaction.followup.send.call_args.args[0])
+        await self.bot.sync_events()
+        self.assertEqual(reminders.send.await_count, 2)
+        self.assertEqual(self.bot.store.event('event-1')['message_id'], 999)
+
+    async def test_missing_reminder_channel_does_not_consume_scheduled_claim(self):
+        self.bot.cfg = replace(self.bot.cfg, reminder_channel_id=50)
+        due = (datetime.now(timezone.utc) + timedelta(days=7, seconds=-2)).isoformat()
+        self.bot.service.calendar.events.return_value = [event(start=due)]
+        with self.assertRaisesRegex(UserError, 'Muistutuskanava'):
+            await self.bot.sync_events()
+        self.assertEqual(self.bot.store.rows('SELECT * FROM reminders'), [])
+        self.channel.send.assert_awaited_once()  # Event card still uses its own channel.

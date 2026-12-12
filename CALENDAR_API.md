@@ -69,3 +69,6 @@ Scheduled reminders remain at seven days and 24 hours, with no catch-up after do
 Delivered reminder kinds are not reset by rescheduling. `/ek27 muistuta` sends an
 additional administrator-requested reminder without changing the existing card or
 scheduled reminder claims. See [README.md](README.md) for rollout and recovery.
+
+Scheduled and manual reminders use `EV27_REMINDER_CHANNEL_ID`, falling back to
+`EV27_CHANNEL_ID` when omitted. Event cards remain in `EV27_CHANNEL_ID`.

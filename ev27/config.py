@@ -20,6 +20,7 @@ class Config:
     calendar_enabled: bool = False
     registration_enabled: bool = False
     poll_seconds: int = 60
+    reminder_channel_id: int | None = None
 
     @classmethod
     def load(cls):
@@ -54,6 +55,10 @@ class Config:
         if (any(value <= 0 for value in ids) or ids[1] == ids[2]
                 or ids[0] in ids[1:3]):
             raise ValueError('IDs must be positive; candidate and manager roles must differ and cannot be @everyone')
+        reminder_channel = os.environ.get('EV27_REMINDER_CHANNEL_ID', '').strip()
+        reminder_channel_id = int(reminder_channel) if reminder_channel else None
+        if reminder_channel_id is not None and reminder_channel_id <= 0:
+            raise ValueError('EV27_REMINDER_CHANNEL_ID must be positive')
         poll = int(os.environ.get('EV27_POLL_SECONDS', '60'))
         if poll < 15:
             raise ValueError('Poll interval must be at least 15 seconds')
@@ -61,4 +66,4 @@ class Config:
                    os.environ.get('EV27_CAMPAIGN', 'EV27'),
                    os.environ.get('EV27_DATABASE_URL', '').strip() or
                    os.environ.get('EV27_DATABASE', 'data/ev27.sqlite3'),
-                   url, key, enabled, registration, poll)
+                   url, key, enabled, registration, poll, reminder_channel_id)
