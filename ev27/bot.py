@@ -310,43 +310,55 @@ class EV27Bot(discord.Client):
     def install_commands(self):
         group = app_commands.Group(name='ek27', description='Ehdokkaat ja kampanjapäälliköt', guild_only=True)
 
-        @group.command(name='kampanjapäällikkö', description='Valitse kampanjapäällikkö ja lähetä hänelle yksityinen kutsu')
+        @group.command(name='kampanjapäällikkö', description='Nimeä kampanjapäällikkö; ylläpito voi valita ehdokkaan')
         @app_commands.rename(henkilo='henkilö')
-        @app_commands.describe(henkilo='Hae nimellä tai @käyttäjänimellä ja valitse palvelimen jäsen')
-        async def nominate(interaction: discord.Interaction, henkilo: discord.Member):
+        @app_commands.describe(henkilo='Hae nimellä tai @käyttäjänimellä ja valitse palvelimen jäsen',
+                               ehdokas='Vain ylläpito: ehdokas, jonka kampanjapäälliköksi henkilö kutsutaan')
+        async def nominate(interaction: discord.Interaction, henkilo: discord.Member,
+                           ehdokas: discord.Member | None = None):
             await interaction.response.defer(ephemeral=True, thinking=True)
             async with self.service.lock:
                 self.check_context(interaction)
-                if not await self.is_candidate(interaction.user.id):
-                    raise UserError('Vain vahvistettu ehdokas voi nimetä kampanjapäällikön.')
-                if henkilo.bot or henkilo.id == interaction.user.id or not await self.is_member(henkilo.id):
-                    raise UserError('Valitse toinen palvelimen jäsen, joka ei ole botti.')
-                if self.store.state(interaction.user.id, henkilo.id) == 'active':
-                    await reply(interaction, 'Tämä käyttäjä on jo kampanjapäällikkösi.')
-                    return
-                self.store.appoint(interaction.user.id, henkilo.id)
-                token = self.store.invite(interaction.user.id, henkilo.id)
-                self.store.audit(interaction.user.id, 'manager_nominated', manager=henkilo.id)
-                # Show both recognisable names and unique account IDs in the DM.
                 candidate = interaction.user
+                if ehdokas is not None:
+                    await self.require_admin(interaction)
+                    if ehdokas.bot or not await self.is_candidate(ehdokas.id):
+                        raise UserError('Käyttäjällä ei ole ehdokasroolia.')
+                    candidate = ehdokas
+                elif not await self.is_candidate(candidate.id):
+                    raise UserError('Vain vahvistettu ehdokas voi nimetä kampanjapäällikön.')
+                if henkilo.bot or henkilo.id == candidate.id or not await self.is_member(henkilo.id):
+                    raise UserError('Valitse toinen palvelimen jäsen, joka ei ole botti.')
+                if self.store.state(candidate.id, henkilo.id) == 'active':
+                    await reply(interaction, 'Tämä nimitys on jo voimassa.')
+                    return
+                self.store.appoint(candidate.id, henkilo.id)
+                token = self.store.invite(candidate.id, henkilo.id)
+                self.store.audit(interaction.user.id, 'manager_nominated', candidate=candidate.id, manager=henkilo.id)
+                # Show both recognisable names and unique account IDs in the DM.
                 embed = discord.Embed(title='Kutsu kampanjapäälliköksi', description=(
-                    f'{discord.utils.escape_markdown(candidate.display_name)} '
-                    f'(<@{candidate.id}>, ID {candidate.id}) on nimennyt sinut kampanjapäällikökseen.\n'
+                    f'Sinut on nimetty ehdokkaan {discord.utils.escape_markdown(candidate.display_name)} '
+                    f'(<@{candidate.id}>, ID {candidate.id}) kampanjapäälliköksi.\n'
                     'Hyväksymällä saat kampanjapäällikköroolin ja oikeuden toimia ehdokkaan puolesta.'))
                 embed.add_field(name='Palvelin', value=self.guild.name[:1024])
                 embed.add_field(name='Sinulle', value=f'<@{henkilo.id}> (ID {henkilo.id})')
+                if ehdokas is not None:
+                    embed.add_field(name='Kutsun lähettänyt ylläpitäjä',
+                                    value=f'<@{interaction.user.id}> (ID {interaction.user.id})')
                 try:
                     dm = await henkilo.send(embed=embed, view=InvitationView(self, token),
                                            allowed_mentions=discord.AllowedMentions.none())
                 except discord.HTTPException as error:
                     # No silent fallback to role assignment or public acceptance.
                     self.store.revoke(candidate.id, henkilo.id)
-                    self.store.audit(candidate.id, 'invitation_delivery_failed', manager=henkilo.id)
+                    self.store.audit(interaction.user.id, 'invitation_delivery_failed',
+                                     candidate=candidate.id, manager=henkilo.id)
                     raise UserError('Yksityisviestiä ei voitu toimittaa. Pyydä valittua henkilöä sallimaan '
                                     'yksityisviestit tämän palvelimen jäseniltä ja suorita komento uudelleen. '
                                     'Nimitystä ei aktivoitu.') from error
                 self.store.invitation_message(token, dm.id)
-            await reply(interaction, f'Kutsu lähetetty käyttäjälle <@{henkilo.id}> (ID {henkilo.id}). '
+            await reply(interaction, f'Kutsu lähetetty käyttäjälle <@{henkilo.id}> (ID {henkilo.id}) '
+                        f'ehdokkaan <@{candidate.id}> (ID {candidate.id}) kampanjapäälliköksi. '
                         'Hän hyväksyy tai hylkää nimityksen botin yksityisviestin painikkeilla.')
 
         @group.command(name='poista', description='Peru nimitys, luovu tehtävästä tai korjaa nimitys ylläpitäjänä')
@@ -414,6 +426,8 @@ class EV27Bot(discord.Client):
             self.check_context(interaction)
             await reply(interaction, '**EV27**\nEhdokas: `/ek27 kampanjapäällikkö henkilö:@käyttäjä`\nHyväksy nimitys botin yksityisviestin painikkeella.\n'
                         'Nimitykset: `/ek27 nimitykset`\nPeru nimitys tai luovu tehtävästä: `/ek27 poista`\n'
+                        'Ylläpito: `/ek27 kampanjapäällikkö henkilö:@käyttäjä ehdokas:@ehdokas` '
+                        'lähettää kampanjapäällikölle kutsun hyväksyttäväksi.\n'
                         'Ilmoittaudu tapahtumaviestin painikkeilla tai `/ek27 osallistu`.\n'
                         'Peru osallistuminen painikkeella tai `/ek27 peru`.\n'
                         'Käytä palvelimella tunnistettavaa nimeä: Etunimi Sukunimi.\n'

@@ -204,6 +204,121 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             await self.command('poista')(self.interaction(4), self.members[1], self.members[3])
         self.assertEqual(self.bot.store.state(1, 3), 'active')
 
+    async def test_admin_invites_manager_for_selected_candidates_and_acceptance_grants_role(self):
+        self.members[4].guild_permissions.manage_guild = True
+        for candidate in (1, 2):
+            interaction = self.interaction(4)
+            await self.command('kampanjapäällikkö')(interaction, self.members[3], ehdokas=self.members[candidate])
+            self.assertEqual(self.bot.store.state(candidate, 3), 'pending')
+            self.assertFalse(await self.bot.service.authorised(3, candidate))
+            message = interaction.followup.send.call_args.args[0]
+            self.assertIn(f'<@{candidate}>', message)
+            self.assertIn('<@3>', message)
+            self.assertTrue(interaction.followup.send.call_args.kwargs['ephemeral'])
+            embed = self.members[3].send.call_args.kwargs['embed']
+            self.assertIn(f'<@{candidate}>', embed.description)
+            self.assertIn('<@4>', embed.fields[-1].value)
+        self.assertNotIn(self.manager_role, self.members[3].roles)
+        self.members[3].add_roles.assert_not_awaited()
+        self.assertEqual(self.members[3].send.await_count, 2)
+        self.assertIsNone(self.bot.store.state(4, 3))
+        for invitation in self.bot.store.invitations():
+            await self.bot.respond_to_invitation(self.dm_interaction(), invitation['token'], True)
+            self.assertEqual(self.bot.store.state(invitation['candidate'], 3), 'active')
+            self.assertTrue(await self.bot.service.authorised(3, invitation['candidate']))
+        self.assertIn(self.manager_role, self.members[3].roles)
+        self.members[3].add_roles.assert_awaited_once()
+        audit = self.bot.store.rows("SELECT * FROM audit WHERE action='manager_nominated'")
+        self.assertEqual([row['actor'] for row in audit], [4, 4])
+        self.assertEqual([json.loads(row['details']) for row in audit],
+                         [dict(candidate=1, manager=3), dict(candidate=2, manager=3)])
+        await self.command('poista')(self.interaction(4), self.members[1], self.members[3])
+        self.assertIn(self.manager_role, self.members[3].roles)
+        await self.command('poista')(self.interaction(4), self.members[2], self.members[3])
+        self.assertNotIn(self.manager_role, self.members[3].roles)
+
+    async def test_admin_appointment_requires_live_admin_permission_and_correct_server(self):
+        for actor in (1, 3, 4):
+            with self.subTest(actor=actor), self.assertRaises(UserError):
+                await self.command('kampanjapäällikkö')(self.interaction(actor), self.members[3], ehdokas=self.members[1])
+        self.members[4].guild_permissions.manage_guild = True
+        with self.assertRaises(UserError):
+            await self.command('kampanjapäällikkö')(self.interaction(4, guild_id=11), self.members[3], ehdokas=self.members[1])
+        interaction = self.interaction(4)
+        self.members[4].guild_permissions.manage_guild = False
+        interaction.user = Member(4, admin=True)
+        with self.assertRaises(UserError):
+            await self.command('kampanjapäällikkö')(interaction, self.members[3], ehdokas=self.members[1])
+        self.assertEqual(self.bot.store.appointments(), [])
+        self.members[3].add_roles.assert_not_awaited()
+
+    async def test_admin_appointment_rejects_invalid_candidate_and_manager(self):
+        self.members[4].guild_permissions.manage_guild = True
+        bot_member = Member(5, [self.candidate_role])
+        bot_member.bot = True
+        self.members[5] = bot_member
+        invalid_pairs = [(self.members[3], self.members[1]),
+                         (self.members[1], self.members[1]),
+                         (self.members[1], bot_member),
+                         (bot_member, self.members[3]),
+                         (Member(99, [self.candidate_role]), self.members[3]),
+                         (self.members[1], Member(99))]
+        for candidate, manager in invalid_pairs:
+            with self.subTest(candidate=candidate.id, manager=manager.id), self.assertRaises(UserError):
+                await self.command('kampanjapäällikkö')(self.interaction(4), manager, ehdokas=candidate)
+        self.assertEqual(self.bot.store.appointments(), [])
+        self.members[3].add_roles.assert_not_awaited()
+
+    async def test_admin_reinvites_pending_and_revoked_appointments_without_bypassing_acceptance(self):
+        token = await self.nominate()
+        self.members[4].guild_permissions.manage_guild = True
+        await self.command('kampanjapäällikkö')(self.interaction(4), self.members[3], ehdokas=self.members[1])
+        replacement = self.bot.store.invitations()[0]['token']
+        self.assertNotEqual(token, replacement)
+        await self.bot.respond_to_invitation(self.dm_interaction(), token, True)
+        self.assertEqual(self.bot.store.state(1, 3), 'pending')
+        self.members[3].add_roles.assert_not_awaited()
+        await self.bot.respond_to_invitation(self.dm_interaction(), replacement, True)
+        self.assertEqual(self.bot.store.state(1, 3), 'active')
+        await self.command('kampanjapäällikkö')(self.interaction(4), self.members[3], ehdokas=self.members[1])
+        self.assertEqual(self.members[3].send.await_count, 2)
+        await self.command('poista')(self.interaction(4), self.members[1], self.members[3])
+        await self.command('kampanjapäällikkö')(self.interaction(4), self.members[3], ehdokas=self.members[1])
+        self.assertEqual(self.bot.store.state(1, 3), 'pending')
+        self.assertNotIn(self.manager_role, self.members[3].roles)
+        invitation = self.bot.store.invitations()[0]['token']
+        await self.bot.respond_to_invitation(self.dm_interaction(), invitation, False)
+        self.assertEqual(self.bot.store.state(1, 3), 'revoked')
+        self.assertNotIn(self.manager_role, self.members[3].roles)
+        self.assertEqual(self.bot.store.appointments(), [])
+
+    async def test_admin_invitation_dm_failure_does_not_activate_and_records_admin(self):
+        self.members[4].guild_permissions.manage_guild = True
+        response = SimpleNamespace(status=403, reason='Forbidden')
+        self.members[3].send.side_effect = discord.Forbidden(response, 'Cannot send messages to this user')
+        with self.assertRaisesRegex(UserError, 'sallimaan yksityisviestit'):
+            await self.command('kampanjapäällikkö')(self.interaction(4), self.members[3], ehdokas=self.members[1])
+        self.assertEqual(self.bot.store.state(1, 3), 'revoked')
+        self.assertEqual(self.bot.store.invitations(), [])
+        self.members[3].add_roles.assert_not_awaited()
+        failure = self.bot.store.rows("SELECT * FROM audit WHERE action='invitation_delivery_failed'")[0]
+        self.assertEqual(failure['actor'], 4)
+        self.assertEqual(json.loads(failure['details']), dict(candidate=1, manager=3))
+        self.members[3].send.side_effect = None
+        await self.command('kampanjapäällikkö')(self.interaction(4), self.members[3], ehdokas=self.members[1])
+        self.assertEqual(self.bot.store.state(1, 3), 'pending')
+        self.assertEqual(len(self.bot.store.appointments()), 1)
+
+    async def test_nomination_command_has_optional_candidate_picker_without_admin_default(self):
+        group = self.bot.tree.get_command('ek27', guild=discord.Object(id=10))
+        command = group.get_command('kampanjapäällikkö')
+        self.assertIsNone(command.default_permissions)
+        self.assertIsNone(group.get_command('nimita'))
+        self.assertEqual([parameter.display_name for parameter in command.parameters], ['henkilö', 'ehdokas'])
+        self.assertEqual([parameter.required for parameter in command.parameters], [True, False])
+        self.assertTrue(all(parameter.type == discord.AppCommandOptionType.user
+                            for parameter in command.parameters))
+
     async def test_candidate_role_removal_and_restore_do_not_reactivate(self):
         self.activate(1, 3)
         await self.bot.sync_manager(3)

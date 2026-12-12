@@ -126,6 +126,7 @@ Nomination sends a direct message to the selected member.
 | Command | Purpose |
 | --- | --- |
 | `/ek27 kampanjapäällikkö henkilö` | Candidate selects a server member; bot sends a private invitation |
+| `/ek27 kampanjapäällikkö henkilö ehdokas` | Administrator invites a manager for the selected candidate |
 | `/ek27 nimitykset` | List own active/pending appointments |
 | `/ek27 poista ehdokas paallikko` | Candidate revokes, manager relinquishes, or administrator corrects |
 | `/ek27 tunniste ehdokas kalenteritunniste` | Administrator maps a verified candidate to a calendar ID |
@@ -135,6 +136,18 @@ Nomination sends a direct message to the selected member.
 | `/ek27 ohje` | Finnish user guidance |
 
 Candidates may have multiple managers; managers may represent multiple candidates.
+Administrators with **Manage Server** permission can use
+`/ek27 kampanjapäällikkö henkilö:@manager ehdokas:@candidate` to invite a manager
+for the selected candidate. The optional `ehdokas` field requires administrator
+permission; leaving it out nominates a manager for yourself as a candidate.
+Both accounts must be current server members, the candidate must have `EV27 Ehdokas`,
+and neither account may be a bot or the same account. Admin nominations use the same
+DM invitation and acceptance flow as candidate nominations: the appointment remains
+pending and grants no role or authority until the manager accepts. The invitation
+identifies the selected candidate and the administrator who sent it. The administrator
+and both selected accounts are recorded in the audit log. Use `/ek27 poista` to revoke
+the appointment.
+
 Nomination does not grant access until accepted. Type
 `/ek27 kampanjapäällikkö`, select the `henkilö` field, then search for the member by
 name or @username in Discord's native member picker. Select the actual account;
