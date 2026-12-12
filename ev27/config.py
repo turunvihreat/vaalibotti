@@ -13,7 +13,6 @@ class Config:
     manager_role_id: int
     channel_id: int
     district: str
-    campaign: str
     database: str
     calendar_url: str
     calendar_key: str
@@ -63,7 +62,6 @@ class Config:
         if poll < 15:
             raise ValueError('Poll interval must be at least 15 seconds')
         return cls(required('TOKEN'), *ids, required('DISTRICT'),
-                   os.environ.get('EV27_CAMPAIGN', 'EV27'),
                    os.environ.get('EV27_DATABASE_URL', '').strip() or
                    os.environ.get('EV27_DATABASE', 'data/ev27.sqlite3'),
                    url, key, enabled, registration, poll, reminder_channel_id)

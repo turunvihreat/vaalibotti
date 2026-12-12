@@ -29,6 +29,8 @@ class FakeCalendar:
         await self.runner.cleanup()
 
     def check(self, request):
+        if 'campaign' in request.query:
+            raise web.HTTPBadRequest(text='Campaign filtering is unsupported')
         if '/candidates/operations/' in request.path:
             if request.headers.get('api-key') != 'test-key':
                 raise web.HTTPForbidden()
@@ -39,14 +41,13 @@ class FakeCalendar:
 
     async def list_events(self, request):
         self.check(request)
-        items = [e for e in self.events.values() if e['district'] == request.query.get('district')
-                 and e['campaign'] == request.query.get('campaign')]
+        items = [e for e in self.events.values() if e['district'] == request.query.get('district')]
         return web.json_response({'events': items})
 
     async def event(self, request):
         self.check(request)
         event = self.events.get(request.match_info['event_id'])
-        if not event or event['district'] != request.query.get('district') or event['campaign'] != request.query.get('campaign'):
+        if not event or event['district'] != request.query.get('district'):
             raise web.HTTPNotFound()
         return web.json_response({'event': event})
 
@@ -54,7 +55,7 @@ class FakeCalendar:
         self.check(request)
         op_id = request.match_info['operation']
         payload = await request.json()
-        if set(payload) != {'event_id', 'candidate_id', 'registered', 'district', 'campaign'}:
+        if set(payload) != {'event_id', 'candidate_id', 'registered', 'district'}:
             raise web.HTTPBadRequest()
         self.calls.append((op_id, payload))
         existing = self.operations.get(op_id)

@@ -39,7 +39,7 @@ class Member:
 
 class DiscordTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        cfg = Config('test-token', 10, 20, 30, 40, 'district', 'EV27', ':memory:', '', '', True, True)
+        cfg = Config('test-token', 10, 20, 30, 40, 'district', ':memory:', '', '', True, True)
         self.bot = EV27Bot(cfg)
         self.candidate_role, self.manager_role = Role(20), Role(30)
         self.members = {1: Member(1, [self.candidate_role]), 2: Member(2, [self.candidate_role]),
@@ -369,17 +369,17 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.bot.store.state(1, 3), 'active')
 
     async def test_persistent_buttons_have_stable_ids_and_event_scope(self):
-        first = EventView(self.bot, 'event-1')
-        second = EventView(self.bot, 'event-1')
-        different = EventView(self.bot, 'event-2')
+        first = EventView(self.bot, '332')
+        second = EventView(self.bot, '332')
+        different = EventView(self.bot, '333')
         self.assertTrue(first.is_persistent())
         self.assertEqual([b.custom_id for b in first.children], [b.custom_id for b in second.children])
         self.assertNotEqual(first.children[0].custom_id, different.children[0].custom_id)
 
     async def test_candidate_picker_paginates_more_than_25_candidates(self):
         options = [(number, str(number)) for number in range(30)]
-        first = CandidatePicker(self.bot, 3, 'event-1', True, options)
-        second = CandidatePicker(self.bot, 3, 'event-1', True, options, 1)
+        first = CandidatePicker(self.bot, 3, '332', True, options)
+        second = CandidatePicker(self.bot, 3, '332', True, options, 1)
         self.assertEqual(len(first.children[0].options), 25)
         self.assertEqual(len(second.children[0].options), 5)
         self.assertFalse(await first.interaction_check(self.interaction(4)))
@@ -388,7 +388,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         await self.bot.sync_events()
         await self.bot.sync_events()
         self.channel.send.assert_awaited_once()
-        self.assertEqual(self.bot.store.event('event-1')['message_id'], 999)
+        self.assertEqual(self.bot.store.event('332')['message_id'], 999)
         self.bot.service.calendar.events.return_value = [event(status='cancelled')]
         await self.bot.sync_events()
         view = self.partial.edit.call_args.kwargs['view']
@@ -399,14 +399,14 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.bot.service.calendar.events.return_value = [event(public=False)]
         await self.bot.sync_events()
         self.partial.delete.assert_awaited_once()
-        self.assertIsNone(self.bot.store.event('event-1')['message_id'])
+        self.assertIsNone(self.bot.store.event('332')['message_id'])
         self.channel.send.assert_awaited_once()
 
     async def test_missing_event_disables_cached_card(self):
         await self.bot.sync_events()
         self.bot.service.calendar.events.return_value = []
         await self.bot.sync_events()
-        self.assertTrue(json.loads(self.bot.store.event('event-1')['data'])['_unavailable'])
+        self.assertTrue(json.loads(self.bot.store.event('332')['data'])['_unavailable'])
         self.assertTrue(all(button.disabled for button in self.partial.edit.call_args.kwargs['view'].children))
 
     async def test_reminders_deduplicated_and_missed_times_skipped(self):
@@ -423,7 +423,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.channel.send.side_effect = TimeoutError()
         with self.assertRaises(TimeoutError):
             await self.bot.sync_events()
-        self.assertEqual(self.bot.store.event('event-1')['message_id'], -1)
+        self.assertEqual(self.bot.store.event('332')['message_id'], -1)
         self.channel.send.side_effect = None
         await self.bot.sync_events()
         self.assertEqual(self.channel.send.await_count, 1)
@@ -435,35 +435,35 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
     async def test_admin_extra_reminder_preserves_card_and_scheduled_claims(self):
         await self.bot.sync_events()
         self.bot.cfg = replace(self.bot.cfg, registration_enabled=False)
-        self.bot.store.claim_reminder('event-1', '7d')
-        before = self.bot.store.event('event-1')
+        self.bot.store.claim_reminder('332', '7d')
+        before = self.bot.store.event('332')
         self.bot.service.calendar.current_event = AsyncMock(return_value=event())
         self.members[4].guild_permissions.manage_guild = True
         interaction = self.interaction(4)
-        await self.command('muistuta')(interaction, 'event-1')
+        await self.command('muistuta')(interaction, '332')
         self.assertEqual(self.channel.send.await_count, 2)
         self.assertNotIn('view', self.channel.send.call_args.kwargs)
-        self.assertEqual(self.bot.store.event('event-1'), before)
-        self.assertFalse(self.bot.store.claim_reminder('event-1', '7d'))
+        self.assertEqual(self.bot.store.event('332'), before)
+        self.assertFalse(self.bot.store.claim_reminder('332', '7d'))
         self.assertIn('/10/40/999', interaction.followup.send.call_args.args[0])
         self.assertEqual(self.bot.store.pending(), [])
 
     async def test_extra_reminder_permissions_validation_and_uncertain_send(self):
         self.bot.service.calendar.current_event = AsyncMock(return_value=event())
         with self.assertRaises(UserError):
-            await self.command('muistuta')(self.interaction(3), 'event-1')
+            await self.command('muistuta')(self.interaction(3), '332')
         with self.assertRaises(UserError):
-            await self.command('muistuta')(self.interaction(1, guild_id=11), 'event-1')
+            await self.command('muistuta')(self.interaction(1, guild_id=11), '332')
         self.members[4].guild_permissions.manage_guild = True
         for changes in (dict(status='cancelled'), dict(public=False), dict(start='2020-01-01T10:00:00Z')):
             self.bot.service.calendar.current_event.return_value = event(**changes)
             with self.assertRaises(UserError):
-                await self.command('muistuta')(self.interaction(4), 'event-1')
+                await self.command('muistuta')(self.interaction(4), '332')
         self.channel.send.assert_not_awaited()
         self.bot.service.calendar.current_event.return_value = event()
         self.channel.send.side_effect = TimeoutError()
         with self.assertRaisesRegex(UserError, 'Tarkista kanava'):
-            await self.command('muistuta')(self.interaction(4), 'event-1')
+            await self.command('muistuta')(self.interaction(4), '332')
         self.channel.send.assert_awaited_once()
         self.assertEqual(self.bot.store.rows("SELECT action FROM audit")[-1]['action'], 'manual_reminder_uncertain')
 
@@ -475,7 +475,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             await self.command('muistuta')(self.interaction(4), 'missing-event')
         self.bot.cfg = replace(self.bot.cfg, calendar_enabled=False)
         with self.assertRaisesRegex(UserError, 'Kalenterihaku'):
-            await self.command('muistuta')(self.interaction(4), 'event-1')
+            await self.command('muistuta')(self.interaction(4), '332')
         self.channel.send.assert_not_awaited()
 
     async def test_separate_channel_receives_scheduled_and_manual_reminders(self):
@@ -494,13 +494,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('7d', reminders.send.call_args.args[0])
         self.members[4].guild_permissions.manage_guild = True
         interaction = self.interaction(4)
-        await self.command('muistuta')(interaction, 'event-1')
+        await self.command('muistuta')(interaction, '332')
         self.assertEqual(reminders.send.await_count, 2)
         self.channel.send.assert_awaited_once()
         self.assertIn('/10/50/888', interaction.followup.send.call_args.args[0])
         await self.bot.sync_events()
         self.assertEqual(reminders.send.await_count, 2)
-        self.assertEqual(self.bot.store.event('event-1')['message_id'], 999)
+        self.assertEqual(self.bot.store.event('332')['message_id'], 999)
 
     async def test_missing_reminder_channel_does_not_consume_scheduled_claim(self):
         self.bot.cfg = replace(self.bot.cfg, reminder_channel_id=50)
@@ -510,3 +510,12 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             await self.bot.sync_events()
         self.assertEqual(self.bot.store.rows('SELECT * FROM reminders'), [])
         self.channel.send.assert_awaited_once()  # Event card still uses its own channel.
+
+    async def test_admin_reminder_uses_uuid_unchanged(self):
+        identifier = 'e89d2c95-396e-4d8e-a0ea-b3dab7fe79c0'
+        self.members[4].guild_permissions.manage_guild = True
+        self.bot.service.calendar.current_event = AsyncMock(return_value=event(id=identifier))
+        await self.command('muistuta')(self.interaction(4), identifier)
+        self.bot.service.calendar.current_event.assert_awaited_once_with(identifier)
+        self.assertIn(identifier, self.channel.send.call_args.kwargs['embed'].footer.text)
+        self.channel.send.assert_awaited_once()

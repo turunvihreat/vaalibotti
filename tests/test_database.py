@@ -45,7 +45,7 @@ class StoreContract:
         self.assertEqual(s.state(c, m), 'pending')
 
     def test_operation_request_survives_restart_and_backoff(self):
-        payload = dict(event_id='event', candidate_id='456', registered=True, district='09', campaign='EV27')
+        payload = dict(event_id='event', candidate_id='456', registered=True, district='09')
         op = self.store.begin('event', 1, '456', 2, True, payload, 'https://staging.example/api/v1')
         self.store.defer_operation(op, 60, 'http_403', blocked=True)
         self.store.close()

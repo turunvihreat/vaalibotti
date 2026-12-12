@@ -108,7 +108,7 @@ class EV27Bot(discord.Client):
         self.session = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
         if self.cfg.calendar_enabled:
             self.service.calendar = Calendar(self.session, self.cfg.calendar_url, self.cfg.calendar_key,
-                                             self.cfg.district, self.cfg.campaign)
+                                             self.cfg.district)
         self.restore_views()
         await self.tree.sync(guild=discord.Object(id=self.cfg.guild_id))
         self.worker.change_interval(seconds=self.cfg.poll_seconds)
@@ -417,6 +417,7 @@ class EV27Bot(discord.Client):
 
         @group.command(name='muistuta', description='Ylläpito: lähetä tapahtumasta ylimääräinen muistutus')
         @app_commands.default_permissions(manage_guild=True)
+        @app_commands.describe(tapahtuma='Tapahtuman API-tunniste (UUID); käytä kalenterin palauttamaa tunnistetta')
         async def remind(interaction: discord.Interaction, tapahtuma: str):
             await interaction.response.defer(ephemeral=True, thinking=True)
             async with self.service.lock:
@@ -447,7 +448,7 @@ class EV27Bot(discord.Client):
             details = '\n'.join(
                 f"{op['id']}: {op.get('last_error') or ('legacy_api' if not op.get('payload') else 'pending')}"
                 for op in pending)
-            await reply(interaction, f'EV27: {self.cfg.campaign} / {self.cfg.district}\n'
+            await reply(interaction, f'EV27: {self.cfg.district}\n'
                         f'Kalenterihaku: {self.cfg.calendar_enabled}\nIlmoittautuminen: {self.cfg.registration_enabled}\n'
                         f'Keskeneräiset kalenteripyynnöt: {len(pending)}')
             for offset in range(0, len(details), 1800):

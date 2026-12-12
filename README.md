@@ -189,13 +189,13 @@ for public discovery. Discovery sends no API key.
 For participation, obtain the verified numeric candidate-node roster and link each
 Discord candidate using `/ek27 tunniste`. Configure `EV27_CALENDAR_KEY` from Drupal
 key_auth: its service user requires `use key authentication`,
-`use candidate participation api`, and an enabled district/campaign scope. Set
+`use candidate participation api`, and an enabled district scope. Set
 `EV27_REGISTRATION_ENABLED=true` only after discovery and staging tests pass.
 The server has separate discovery/participation flags that its administrator must enable.
 Keys are sent only on operation requests. Rotation on the same Drupal service user
 preserves operation access.
 
-Operation IDs, exact five-field payloads and endpoint provenance survive crashes.
+Operation IDs, exact four-field payloads and endpoint provenance survive crashes.
 The worker performs GET recovery with exponential backoff from the poll interval
 up to 15 minutes; it never replays writes. After a `not_found` lookup, explicitly
 repeat the same action to resend the original UUID and unchanged payload. Opposite
@@ -216,7 +216,8 @@ switching APIs; do not copy it to the new endpoint or delete it to bypass the bl
 Mapping changes remain blocked once an identity has been used.
 
 Administrators can use `/ek27 muistuta tapahtuma:<event-id>` to send an extra reminder
-for a visible, scheduled future event. The bot fetches current details, posts in the
+for a visible, scheduled future event. Use the event UUID returned by the API,
+for example `/ek27 muistuta tapahtuma:e89d2c95-396e-4d8e-a0ea-b3dab7fe79c0`. The bot fetches current details, posts in the
 configured reminder channel, and privately returns a message link. Original cards,
 participation and scheduled reminder claims remain unchanged. Failed or uncertain
 sends are never retried automatically: inspect the channel before invoking again.

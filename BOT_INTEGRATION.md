@@ -4,10 +4,10 @@ Use the calendar administrator's confirmed **staging** base URL, ending in
 `/api/v1`. Production integration is not enabled. Discovery and participation
 have separate server flags; enable discovery first for testing.
 
-Configure the bot with `base_url`, `district`, `campaign` (for example `EV27`),
+Configure the bot with `base_url`, `district`,
 and an API key from the existing Drupal **key_auth** module. The service user
 needs `use key authentication`, `use candidate participation api`, and an enabled
-calendar API district/campaign scope. Send `api-key: <key>` over HTTPS on operation
+calendar API district scope. Send `api-key: <key>` over HTTPS on operation
 requests only. Do not send keys in query strings or rely on cookies. Do not follow
 redirects; obtain the canonical base URL instead.
 
@@ -15,12 +15,12 @@ redirects; obtain the canonical base URL instead.
 
 | Method and path (relative to base URL) | Authentication | Successful response |
 |---|---|---|
-| `GET /events?district=…&campaign=…` | None | `200 {"events": [...]}` — complete snapshot, no pagination |
-| `GET /events/{event_id}?district=…&campaign=…` | None | `200 {"event": {...}}` — current details; `404` if unavailable |
+| `GET /events?district=…` | None | `200 {"events": [...]}` — complete snapshot, no pagination |
+| `GET /events/{event_id}?district=…` | None | `200 {"event": {...}}` — current details; `404` if unavailable |
 | `PUT /candidates/operations/{uuid}` | key_auth | `200` terminal result or `202` pending |
 | `GET /candidates/operations/{uuid}` | key_auth | `200` terminal/not-found result or `202` pending |
 
-Percent-encode path IDs and query values. Events use stable node UUID strings;
+Percent-encode path IDs and query values. The deployed API uses event UUID strings;
 store them unchanged. Candidate IDs are **numeric calendar node IDs sent as
 strings**, e.g. `"456"`, not Discord IDs or Drupal user IDs. Obtain the roster from
 the calendar administrator (`scripts/calendar_api_candidates.drush.php`) and
@@ -28,7 +28,7 @@ verify Discord-to-candidate links out of band. Do not match by display name alon
 
 ## Event polling and reminders
 
-An event contains `id`, `title`, `start`, `location`, `url`, `district`, `campaign`,
+An event contains `id`, `title`, `start`, `location`, `url`, `district`,
 `status` (`scheduled` or `cancelled`), `public`, `registration_open`, and nullable
 `registration_closes`. `public` is always true for returned events. Timestamps
 include timezone offsets; parse them as instants, preserving DST behavior.
@@ -48,15 +48,14 @@ of existing participation may proceed even after closure, cancellation, or a det
 ## Participation writes and recovery
 
 For each new user action, durably store a fresh UUID and the following **exactly
-five fields** before sending the PUT (`Content-Type: application/json`):
+four fields** before sending the PUT (`Content-Type: application/json`):
 
 ```json
 {
-  "event_id": "63fa86fe-3fce-4a63-8bbb-d0335802617d",
+  "event_id": "e89d2c95-396e-4d8e-a0ea-b3dab7fe79c0",
   "candidate_id": "456",
   "registered": true,
-  "district": "test-district",
-  "campaign": "EV27"
+  "district": "test-district"
 }
 ```
 

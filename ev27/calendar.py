@@ -1,6 +1,7 @@
 """Client for the calendar API; see BOT_INTEGRATION.md."""
 from datetime import datetime, timezone
 import json
+from uuid import UUID
 from urllib.parse import quote, urlparse
 import aiohttp
 
@@ -23,15 +24,32 @@ def instant(value):
     return dt.astimezone(timezone.utc)
 
 
-def validate_event(value, district, campaign):
+def event_identifier(value):
+    """Preserve API UUIDs; also accept numeric node IDs for compatible servers."""
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise ValueError('Event ID must be a UUID or positive numeric node ID')
+    value = str(value)
+    if value.isascii() and value.isdigit() and len(value) <= 100 and int(value) > 0:
+        return value
+    try:
+        if str(UUID(value)) == value.lower():
+            return value
+    except ValueError:
+        pass
+    raise ValueError('Event ID must be a UUID or positive numeric node ID')
+
+
+def validate_event(value, district):
     if not isinstance(value, dict):
         raise ValueError('Event must be an object')
-    for key in ('id', 'title', 'start', 'location', 'url', 'district', 'campaign', 'status'):
+    value = dict(value)
+    value['id'] = event_identifier(value.get('id'))
+    for key in ('id', 'title', 'start', 'location', 'url', 'district', 'status'):
         if not isinstance(value.get(key), str) or not value[key].strip():
             raise ValueError(f'Missing event field: {key}')
     if len(value['id']) > 100 or len(value['title']) > 256 or len(value['location']) > 1000:
         raise ValueError('Event field exceeds length limit')
-    if value['district'] != district or value['campaign'] != campaign:
+    if value['district'] != district:
         raise ValueError('Calendar returned event outside configured scope')
     if value['status'] not in {'scheduled', 'cancelled'}:
         raise ValueError('Unknown event status')
@@ -55,10 +73,10 @@ def can_register(event, now=None):
 
 
 class Calendar:
-    def __init__(self, session, url, key, district, campaign):
+    def __init__(self, session, url, key, district):
         self.session, self.url = session, url.rstrip('/')
         self.headers = {'api-key': key}
-        self.district, self.campaign = district, campaign
+        self.district = district
 
     async def request(self, method, path, **kwargs):
         authenticated = path.startswith('/candidates/operations/')
@@ -79,12 +97,12 @@ class Calendar:
             raise CalendarError('Calendar request failed; result may be uncertain') from exc
 
     async def events(self):
-        result = await self.request('GET', '/events', params={'district': self.district, 'campaign': self.campaign})
+        result = await self.request('GET', '/events', params={'district': self.district})
         try:
             items = result['events']
             if not isinstance(items, list):
                 raise ValueError('Expected events array')
-            events = [validate_event(item, self.district, self.campaign) for item in items]
+            events = [validate_event(item, self.district) for item in items]
             if len({item['id'] for item in events}) != len(events):
                 raise ValueError('Duplicate event IDs')
             return events
@@ -92,10 +110,14 @@ class Calendar:
             raise CalendarError('Calendar returned an invalid event snapshot') from exc
 
     async def current_event(self, event_id):
-        result = await self.request('GET', '/events/' + quote(event_id, safe=''),
-                                    params={'district': self.district, 'campaign': self.campaign})
         try:
-            event = validate_event(result['event'], self.district, self.campaign)
+            event_id = event_identifier(event_id)
+        except ValueError as error:
+            raise CalendarError('Event ID must be a UUID or numeric node ID', 400) from error
+        result = await self.request('GET', '/events/' + quote(event_id, safe=''),
+                                    params={'district': self.district})
+        try:
+            event = validate_event(result['event'], self.district)
             if event['id'] != event_id:
                 raise ValueError('Event ID mismatch')
             return event
@@ -104,7 +126,7 @@ class Calendar:
 
     def payload(self, event_id, identity, desired):
         return dict(event_id=event_id, candidate_id=identity, registered=bool(desired),
-                    district=self.district, campaign=self.campaign)
+                    district=self.district)
 
     def check_operation(self, op):
         if not op.get('payload') or op.get('api_base') != self.url:
